@@ -1,9 +1,21 @@
 import { serve } from '@hono/node-server'
 
 import { app } from './app.js'
+import { getServerConfig, loadRuntimeEnv } from './config/env.js'
 
-const port = Number(process.env.PORT ?? 3001)
+loadRuntimeEnv()
 
-serve({ fetch: app.fetch, port })
+const { host, port } = getServerConfig()
 
-console.log(`ToneBox API listening on http://localhost:${port}`)
+const server = serve({ fetch: app.fetch, hostname: host, port }, () => {
+  console.log(`ToneBox API listening on http://${host}:${port}`)
+})
+
+server.on('error', (error: NodeJS.ErrnoException) => {
+  if (error.code === 'EADDRINUSE') {
+    console.error(`ToneBox API could not start: ${host}:${port} is already in use`)
+    process.exit(1)
+  }
+
+  throw error
+})
