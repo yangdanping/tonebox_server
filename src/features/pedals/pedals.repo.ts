@@ -1,0 +1,185 @@
+import type { Pool } from 'pg'
+
+import { pool } from '../../db/pool.js'
+import type { Pedal, PedalFilters, PedalType, ToneTag } from './pedals.types.js'
+
+export type PedalsRepository = {
+  listPedals(filters: PedalFilters): Promise<Pedal[]>
+  getPedalById(id: number): Promise<Pedal | null>
+  listToneTags(): Promise<ToneTag[]>
+  listPedalTypes(): Promise<PedalType[]>
+}
+
+type PedalRow = {
+  id: string
+  slug: string
+  brand: string
+  model: string
+  description: string
+  daily_rate: string
+  deposit_amount: string
+  stock_count: string
+  image_url: string | null
+  image_alt: string | null
+  asset_source: string
+  audio_preset: Record<string, unknown>
+  visual_config: Record<string, unknown>
+  is_active: boolean
+  type_id: string
+  type_slug: string
+  type_name: string
+  tone_tags: ToneTag[]
+}
+
+function toNumber(value: string | number) {
+  return typeof value === 'number' ? value : Number(value)
+}
+
+function mapPedal(row: PedalRow): Pedal {
+  return {
+    id: toNumber(row.id),
+    slug: row.slug,
+    brand: row.brand,
+    model: row.model,
+    description: row.description,
+    dailyRate: row.daily_rate,
+    depositAmount: row.deposit_amount,
+    stockCount: toNumber(row.stock_count),
+    imageUrl: row.image_url,
+    imageAlt: row.image_alt,
+    assetSource: row.asset_source,
+    audioPreset: row.audio_preset,
+    visualConfig: row.visual_config,
+    isActive: row.is_active,
+    type: {
+      id: toNumber(row.type_id),
+      slug: row.type_slug,
+      name: row.type_name,
+    },
+    toneTags: row.tone_tags.map((tag) => ({
+      ...tag,
+      id: toNumber(tag.id),
+    })),
+  }
+}
+
+function createPedalSelect(whereClauses: string[]) {
+  return `
+    select
+      p.id,
+      p.slug,
+      p.brand,
+      p.model,
+      p.description,
+      p.daily_rate,
+      p.deposit_amount,
+      p.stock_count,
+      p.image_url,
+      p.image_alt,
+      p.asset_source,
+      p.audio_preset,
+      p.visual_config,
+      p.is_active,
+      pt.id as type_id,
+      pt.slug as type_slug,
+      pt.name as type_name,
+      coalesce(
+        jsonb_agg(
+          jsonb_build_object(
+            'id', tt.id,
+            'slug', tt.slug,
+            'name', tt.name,
+            'color', tt.color
+          )
+          order by tt.name
+        ) filter (where tt.id is not null),
+        '[]'::jsonb
+      ) as tone_tags
+    from pedals p
+    join pedal_types pt on pt.id = p.type_id
+    left join pedal_tone_tags ptt on ptt.pedal_id = p.id
+    left join tone_tags tt on tt.id = ptt.tone_tag_id
+    where ${whereClauses.join(' and ')}
+    group by p.id, pt.id
+  `
+}
+
+export function createPostgresPedalsRepository(db: Pool = pool): PedalsRepository {
+  return {
+    async listPedals(filters) {
+      const values: unknown[] = []
+      const whereClauses = ['p.is_active = true']
+
+      if (filters.type) {
+        values.push(filters.type)
+        whereClauses.push(`pt.slug = $${values.length}`)
+      }
+
+      if (filters.toneTag) {
+        values.push(filters.toneTag)
+        whereClauses.push(`
+          exists (
+            select 1
+            from pedal_tone_tags ptt_filter
+            join tone_tags tt_filter on tt_filter.id = ptt_filter.tone_tag_id
+            where ptt_filter.pedal_id = p.id
+              and tt_filter.slug = $${values.length}
+          )
+        `)
+      }
+
+      if (filters.q) {
+        values.push(`%${filters.q}%`)
+        whereClauses.push(`lower(p.brand || ' ' || p.model || ' ' || p.description) like lower($${values.length})`)
+      }
+
+      if (filters.availableOnly) {
+        whereClauses.push('p.stock_count > 0')
+      }
+
+      const result = await db.query<PedalRow>(
+        `${createPedalSelect(whereClauses)}
+         order by pt.sort_order, p.brand, p.model`,
+        values
+      )
+
+      return result.rows.map(mapPedal)
+    },
+
+    async getPedalById(id) {
+      const result = await db.query<PedalRow>(
+        `${createPedalSelect(['p.is_active = true', 'p.id = $1'])}
+         limit 1`,
+        [id]
+      )
+
+      return result.rows[0] ? mapPedal(result.rows[0]) : null
+    },
+
+    async listToneTags() {
+      const result = await db.query<{ id: string; slug: string; name: string; color: string | null }>(
+        `select id, slug, name, color
+         from tone_tags
+         order by name`
+      )
+
+      return result.rows.map((row) => ({
+        ...row,
+        id: Number(row.id),
+      }))
+    },
+
+    async listPedalTypes() {
+      const result = await db.query<{ id: string; slug: string; name: string }>(
+        `select id, slug, name
+         from pedal_types
+         order by sort_order, name`
+      )
+
+      return result.rows.map((row) => ({
+        ...row,
+        id: Number(row.id),
+      }))
+    },
+  }
+}

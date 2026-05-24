@@ -1,0 +1,274 @@
+import bcrypt from 'bcryptjs'
+import type { PoolClient } from 'pg'
+
+import { pool } from './pool.js'
+
+type SeedPedal = {
+  slug: string
+  typeSlug: string
+  brand: string
+  model: string
+  description: string
+  dailyRate: string
+  depositAmount: string
+  stockCount: number
+  imageAlt: string
+  audioPreset: Record<string, unknown>
+  visualConfig: Record<string, unknown>
+  toneTagSlugs: string[]
+}
+
+const pedalTypes = [
+  { slug: 'drive', name: 'Drive', sortOrder: 10 },
+  { slug: 'delay', name: 'Delay', sortOrder: 20 },
+  { slug: 'reverb', name: 'Reverb', sortOrder: 30 },
+  { slug: 'modulation', name: 'Modulation', sortOrder: 40 },
+  { slug: 'fuzz', name: 'Fuzz', sortOrder: 50 },
+]
+
+const toneTags = [
+  { slug: 'warm', name: 'Warm', color: '#f59e0b' },
+  { slug: 'bright', name: 'Bright', color: '#facc15' },
+  { slug: 'grainy', name: 'Grainy', color: '#a16207' },
+  { slug: 'wide', name: 'Wide', color: '#38bdf8' },
+  { slug: 'slapback', name: 'Slapback', color: '#22c55e' },
+  { slug: 'sustain', name: 'Sustain', color: '#ef4444' },
+  { slug: 'wash', name: 'Wash', color: '#818cf8' },
+  { slug: 'punchy', name: 'Punchy', color: '#f97316' },
+]
+
+const pedals: SeedPedal[] = [
+  {
+    slug: 'earthquaker-dispatch-master',
+    typeSlug: 'delay',
+    brand: 'EarthQuaker Devices',
+    model: 'Dispatch Master',
+    description: 'A compact delay and reverb voice for ambient trails, soft repeats, and clean swells.',
+    dailyRate: '45.00',
+    depositAmount: '600.00',
+    stockCount: 2,
+    imageAlt: 'EarthQuaker Devices Dispatch Master pedal',
+    audioPreset: { family: 'delay', mix: 0.58, feedback: 0.42, timeMs: 480, tone: 0.64 },
+    visualConfig: { baseColor: '#7187ff', knobCount: 4, enclosure: 'compact' },
+    toneTagSlugs: ['wash', 'wide', 'warm'],
+  },
+  {
+    slug: 'boss-bd-2-blues-driver',
+    typeSlug: 'drive',
+    brand: 'Boss',
+    model: 'BD-2 Blues Driver',
+    description: 'Touch-sensitive grit that moves from clean boost to loose rhythm breakup.',
+    dailyRate: '28.00',
+    depositAmount: '320.00',
+    stockCount: 4,
+    imageAlt: 'Boss BD-2 Blues Driver pedal',
+    audioPreset: { family: 'drive', drive: 0.38, tone: 0.58, output: 0.72 },
+    visualConfig: { baseColor: '#2563eb', knobCount: 3, enclosure: 'boss' },
+    toneTagSlugs: ['warm', 'punchy', 'bright'],
+  },
+  {
+    slug: 'electro-harmonix-big-muff-pi',
+    typeSlug: 'fuzz',
+    brand: 'Electro-Harmonix',
+    model: 'Big Muff Pi',
+    description: 'Thick sustaining fuzz for garage riffs, shoegaze walls, and singing leads.',
+    dailyRate: '32.00',
+    depositAmount: '380.00',
+    stockCount: 3,
+    imageAlt: 'Electro-Harmonix Big Muff Pi pedal',
+    audioPreset: { family: 'drive', drive: 0.82, tone: 0.48, sustain: 0.9 },
+    visualConfig: { baseColor: '#d1d5db', accentColor: '#dc2626', knobCount: 3, enclosure: 'wide' },
+    toneTagSlugs: ['grainy', 'sustain', 'wash'],
+  },
+  {
+    slug: 'strymon-blue-sky',
+    typeSlug: 'reverb',
+    brand: 'Strymon',
+    model: 'blueSky',
+    description: 'Studio-grade room, plate, and shimmer-style reverb for polished spatial parts.',
+    dailyRate: '58.00',
+    depositAmount: '900.00',
+    stockCount: 1,
+    imageAlt: 'Strymon blueSky reverb pedal',
+    audioPreset: { family: 'reverb', mix: 0.52, decay: 0.74, preDelayMs: 42, shimmer: 0.22 },
+    visualConfig: { baseColor: '#93c5fd', knobCount: 6, enclosure: 'dual-footswitch' },
+    toneTagSlugs: ['wide', 'bright', 'wash'],
+  },
+  {
+    slug: 'mxr-carbon-copy',
+    typeSlug: 'delay',
+    brand: 'MXR',
+    model: 'Carbon Copy',
+    description: 'Dark analog repeats that tuck behind rhythm parts and slapback lines.',
+    dailyRate: '30.00',
+    depositAmount: '360.00',
+    stockCount: 2,
+    imageAlt: 'MXR Carbon Copy analog delay pedal',
+    audioPreset: { family: 'delay', mix: 0.36, feedback: 0.28, timeMs: 165, modulation: 0.18 },
+    visualConfig: { baseColor: '#166534', knobCount: 3, enclosure: 'compact' },
+    toneTagSlugs: ['slapback', 'warm', 'punchy'],
+  },
+  {
+    slug: 'walrus-julia',
+    typeSlug: 'modulation',
+    brand: 'Walrus Audio',
+    model: 'Julia',
+    description: 'Chorus and vibrato texture for wide clean parts and woozy indie movement.',
+    dailyRate: '38.00',
+    depositAmount: '520.00',
+    stockCount: 2,
+    imageAlt: 'Walrus Audio Julia chorus vibrato pedal',
+    audioPreset: { family: 'modulation', rate: 0.34, depth: 0.62, lag: 0.48, mix: 0.5 },
+    visualConfig: { baseColor: '#14b8a6', knobCount: 5, enclosure: 'compact' },
+    toneTagSlugs: ['wide', 'warm', 'bright'],
+  },
+]
+
+async function seedUser(client: PoolClient, username: string, role: 'admin' | 'customer', displayName: string) {
+  const passwordHash = await bcrypt.hash('tonebox123', 10)
+  const existingUser = await client.query<{ id: string }>('select id from users where lower(username) = lower($1)', [username])
+
+  if (existingUser.rows[0]) {
+    await client.query('update users set password_hash = $1, role = $2 where id = $3', [passwordHash, role, existingUser.rows[0].id])
+    await client.query(
+      `insert into user_profiles (user_id, display_name)
+       values ($1, $2)
+       on conflict (user_id) do update set display_name = excluded.display_name`,
+      [existingUser.rows[0].id, displayName]
+    )
+    return
+  }
+
+  const insertedUser = await client.query<{ id: string }>(
+    'insert into users (username, password_hash, role) values ($1, $2, $3) returning id',
+    [username, passwordHash, role]
+  )
+  await client.query('insert into user_profiles (user_id, display_name) values ($1, $2)', [insertedUser.rows[0].id, displayName])
+}
+
+async function seedPedalTypes(client: PoolClient) {
+  for (const type of pedalTypes) {
+    await client.query(
+      `insert into pedal_types (slug, name, sort_order)
+       values ($1, $2, $3)
+       on conflict (slug) do update set
+         name = excluded.name,
+         sort_order = excluded.sort_order`,
+      [type.slug, type.name, type.sortOrder]
+    )
+  }
+}
+
+async function seedToneTags(client: PoolClient) {
+  for (const tag of toneTags) {
+    await client.query(
+      `insert into tone_tags (slug, name, color)
+       values ($1, $2, $3)
+       on conflict (slug) do update set
+         name = excluded.name,
+         color = excluded.color`,
+      [tag.slug, tag.name, tag.color]
+    )
+  }
+}
+
+async function seedPedals(client: PoolClient) {
+  for (const pedal of pedals) {
+    const typeResult = await client.query<{ id: string }>('select id from pedal_types where slug = $1', [pedal.typeSlug])
+    const typeId = typeResult.rows[0]?.id
+
+    if (!typeId) {
+      throw new Error(`Missing pedal type ${pedal.typeSlug}`)
+    }
+
+    const pedalResult = await client.query<{ id: string }>(
+      `insert into pedals (
+         type_id,
+         brand,
+         model,
+         slug,
+         description,
+         daily_rate,
+         deposit_amount,
+         stock_count,
+         image_alt,
+         audio_preset,
+         visual_config
+       )
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb)
+       on conflict (slug) do update set
+         type_id = excluded.type_id,
+         brand = excluded.brand,
+         model = excluded.model,
+         description = excluded.description,
+         daily_rate = excluded.daily_rate,
+         deposit_amount = excluded.deposit_amount,
+         stock_count = excluded.stock_count,
+         image_alt = excluded.image_alt,
+         audio_preset = excluded.audio_preset,
+         visual_config = excluded.visual_config,
+         is_active = true
+       returning id`,
+      [
+        typeId,
+        pedal.brand,
+        pedal.model,
+        pedal.slug,
+        pedal.description,
+        pedal.dailyRate,
+        pedal.depositAmount,
+        pedal.stockCount,
+        pedal.imageAlt,
+        JSON.stringify(pedal.audioPreset),
+        JSON.stringify(pedal.visualConfig),
+      ]
+    )
+
+    const pedalId = pedalResult.rows[0].id
+    await client.query('delete from pedal_tone_tags where pedal_id = $1', [pedalId])
+
+    for (const toneTagSlug of pedal.toneTagSlugs) {
+      const toneTagResult = await client.query<{ id: string }>('select id from tone_tags where slug = $1', [toneTagSlug])
+      const toneTagId = toneTagResult.rows[0]?.id
+
+      if (!toneTagId) {
+        throw new Error(`Missing tone tag ${toneTagSlug}`)
+      }
+
+      await client.query(
+        `insert into pedal_tone_tags (pedal_id, tone_tag_id)
+         values ($1, $2)
+         on conflict do nothing`,
+        [pedalId, toneTagId]
+      )
+    }
+  }
+}
+
+export async function runSeed() {
+  const client = await pool.connect()
+
+  try {
+    await client.query('begin')
+    await seedUser(client, 'ydp', 'admin', 'YDP')
+    await seedUser(client, 'neo', 'customer', 'Neo')
+    await seedPedalTypes(client)
+    await seedToneTags(client)
+    await seedPedals(client)
+    await client.query('commit')
+    console.log('Seeded ToneBox catalog data')
+  } catch (error) {
+    await client.query('rollback')
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
+runSeed()
+  .then(() => pool.end())
+  .catch(async (error: unknown) => {
+    console.error(error)
+    await pool.end()
+    process.exit(1)
+  })

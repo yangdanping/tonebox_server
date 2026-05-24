@@ -20,6 +20,7 @@ export function loadRuntimeEnv() {
   config({
     path: path.resolve(process.cwd(), getEnvFileName()),
     override: false,
+    quiet: true,
   })
 }
 
