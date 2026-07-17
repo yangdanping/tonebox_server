@@ -5,7 +5,7 @@ import type { Pedal, PedalFilters, PedalType, ToneTag } from './pedals.types.js'
 
 export type PedalsRepository = {
   listPedals(filters: PedalFilters): Promise<Pedal[]>
-  getPedalById(id: number): Promise<Pedal | null>
+  getPedalById(id: string): Promise<Pedal | null>
   listToneTags(): Promise<ToneTag[]>
   listPedalTypes(): Promise<PedalType[]>
 }
@@ -31,20 +31,26 @@ type PedalRow = {
   tone_tags: ToneTag[]
 }
 
-function toNumber(value: string | number) {
-  return typeof value === 'number' ? value : Number(value)
+function toSafeNumber(value: string | number, field: string) {
+  const number = typeof value === 'number' ? value : Number(value)
+
+  if (!Number.isSafeInteger(number)) {
+    throw new Error(field + ' is outside the JavaScript safe integer range')
+  }
+
+  return number
 }
 
 function mapPedal(row: PedalRow): Pedal {
   return {
-    id: toNumber(row.id),
+    id: String(row.id),
     slug: row.slug,
     brand: row.brand,
     model: row.model,
     description: row.description,
     dailyRate: row.daily_rate,
     depositAmount: row.deposit_amount,
-    stockCount: toNumber(row.stock_count),
+    stockCount: toSafeNumber(row.stock_count, 'stock_count'),
     imageUrl: row.image_url,
     imageAlt: row.image_alt,
     assetSource: row.asset_source,
@@ -52,13 +58,13 @@ function mapPedal(row: PedalRow): Pedal {
     visualConfig: row.visual_config,
     isActive: row.is_active,
     type: {
-      id: toNumber(row.type_id),
+      id: String(row.type_id),
       slug: row.type_slug,
       name: row.type_name,
     },
     toneTags: row.tone_tags.map((tag) => ({
       ...tag,
-      id: toNumber(tag.id),
+      id: String(tag.id),
     })),
   }
 }
@@ -86,7 +92,7 @@ function createPedalSelect(whereClauses: string[]) {
       coalesce(
         jsonb_agg(
           jsonb_build_object(
-            'id', tt.id,
+            'id', tt.id::text,
             'slug', tt.slug,
             'name', tt.name,
             'color', tt.color
@@ -165,7 +171,7 @@ export function createPostgresPedalsRepository(db: Pool = pool): PedalsRepositor
 
       return result.rows.map((row) => ({
         ...row,
-        id: Number(row.id),
+        id: String(row.id),
       }))
     },
 
@@ -178,7 +184,7 @@ export function createPostgresPedalsRepository(db: Pool = pool): PedalsRepositor
 
       return result.rows.map((row) => ({
         ...row,
-        id: Number(row.id),
+        id: String(row.id),
       }))
     },
   }

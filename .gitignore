@@ -1,6 +1,61 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+
+
+.DS_Store
 node_modules
-dist
-coverage
+/dist
+/build
+
+
+# local env files
 .env
 .env.*
-handoff*.md
+!.env.example
+.env.local
+.env.*.local
+.env.development
+.env.production
+
+# JWT 密钥文件
+src/app/keys/*.key
+*.key
+*.pem
+*.p12
+*.pfx
+credentials.json
+secrets.json
+
+# Editor directories and files
+.idea
+.vscode
+.cursor
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Project documentation is tracked.
+
+*.conf
+
+# 忽略静态资源文件夹,避免上传到仓库
+# 但保留 .gitkeep 文件,确保文件夹存在
+public/avatar/*
+public/img/*
+public/video/*
+# 不忽略静态资源文件夹的 .gitkeep 文件
+!public/avatar/.gitkeep
+!public/img/.gitkeep
+!public/video/.gitkeep
+
+# Local git worktrees
+.worktrees/

@@ -1,0 +1,65 @@
+import { afterAll, describe, expect, it } from 'vitest'
+
+import { pool } from '../../db/pool.js'
+import { createPostgresPedalsRepository } from './pedals.repo.js'
+
+const describeIntegration = process.env.RUN_DB_INTEGRATION === 'true' ? describe : describe.skip
+
+describeIntegration('PostgreSQL pedals repository', () => {
+  const repository = createPostgresPedalsRepository(pool)
+
+  afterAll(async () => {
+    await pool.end()
+  })
+
+  it('lists seeded pedals with database values mapped to API types', async () => {
+    const pedals = await repository.listPedals({})
+
+    expect(pedals.length).toBeGreaterThan(0)
+    expect(pedals.every((pedal) => typeof pedal.id === 'string')).toBe(true)
+    expect(pedals.every((pedal) => typeof pedal.dailyRate === 'string')).toBe(true)
+    expect(pedals.every((pedal) => typeof pedal.depositAmount === 'string')).toBe(true)
+    expect(pedals.every((pedal) => Number.isSafeInteger(pedal.stockCount))).toBe(true)
+    expect(pedals.every((pedal) => !Array.isArray(pedal.audioPreset) && typeof pedal.audioPreset === 'object')).toBe(true)
+    expect(pedals.every((pedal) => !Array.isArray(pedal.visualConfig) && typeof pedal.visualConfig === 'object')).toBe(true)
+  })
+
+  it('applies type, tone-tag, search, and availability filters together', async () => {
+    const pedals = await repository.listPedals({
+      type: 'delay',
+      toneTag: 'wash',
+      q: 'ambient',
+      availableOnly: true,
+    })
+
+    expect(pedals.map((pedal) => pedal.model)).toEqual(['Dispatch Master'])
+  })
+
+  it('loads pedal detail and reference data with string ids', async () => {
+    const [firstPedal] = await repository.listPedals({})
+    const pedal = await repository.getPedalById(firstPedal.id)
+    const toneTags = await repository.listToneTags()
+    const pedalTypes = await repository.listPedalTypes()
+
+    expect(pedal?.id).toBe(firstPedal.id)
+    expect(pedal?.toneTags.every((tag) => typeof tag.id === 'string')).toBe(true)
+    expect(toneTags.length).toBeGreaterThan(0)
+    expect(toneTags.every((tag) => typeof tag.id === 'string')).toBe(true)
+    expect(pedalTypes.length).toBeGreaterThan(0)
+    expect(pedalTypes.every((type) => typeof type.id === 'string')).toBe(true)
+  })
+
+  it('has applied the catalog index cleanup migration', async () => {
+    const migration = await pool.query<{ version: string }>(
+      'select version from schema_migrations where version = $1',
+      ['002_drop_unused_catalog_search_index.sql']
+    )
+    const index = await pool.query<{ indexname: string }>(
+      "select indexname from pg_indexes where schemaname = 'public' and indexname = $1",
+      ['pedals_catalog_search_idx']
+    )
+
+    expect(migration.rows).toEqual([{ version: '002_drop_unused_catalog_search_index.sql' }])
+    expect(index.rows).toEqual([])
+  })
+})

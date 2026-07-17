@@ -1,18 +1,18 @@
 export type PedalType = {
-  id: number
+  id: string
   slug: string
   name: string
 }
 
 export type ToneTag = {
-  id: number
+  id: string
   slug: string
   name: string
   color: string | null
 }
 
 export type Pedal = {
-  id: number
+  id: string
   slug: string
   brand: string
   model: string

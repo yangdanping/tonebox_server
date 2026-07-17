@@ -1,7 +1,7 @@
-import bcrypt from 'bcryptjs'
 import type { PoolClient } from 'pg'
 
 import { pool } from './pool.js'
+import { assertSeedEnvironment, getSeedUserPassword, seedUser } from './seed-users.js'
 
 type SeedPedal = {
   slug: string
@@ -67,6 +67,20 @@ const pedals: SeedPedal[] = [
     toneTagSlugs: ['warm', 'punchy', 'bright'],
   },
   {
+    slug: 'boss-rv-6',
+    typeSlug: 'reverb',
+    brand: 'Boss',
+    model: 'RV-6',
+    description: 'Compact reverb with room, hall, plate, shimmer, and dynamic spaces in the Boss enclosure.',
+    dailyRate: '36.00',
+    depositAmount: '520.00',
+    stockCount: 2,
+    imageAlt: 'Boss RV-6 compact reverb pedal',
+    audioPreset: { family: 'reverb', mix: 0.5, decay: 0.68, preDelayMs: 34, shimmer: 0.28 },
+    visualConfig: { blueprintTemplate: 'boss-rv-6', baseColor: '#111827', knobCount: 4, enclosure: 'boss' },
+    toneTagSlugs: ['wash', 'wide', 'bright'],
+  },
+  {
     slug: 'electro-harmonix-big-muff-pi',
     typeSlug: 'fuzz',
     brand: 'Electro-Harmonix',
@@ -123,28 +137,6 @@ const pedals: SeedPedal[] = [
     toneTagSlugs: ['wide', 'warm', 'bright'],
   },
 ]
-
-async function seedUser(client: PoolClient, username: string, role: 'admin' | 'customer', displayName: string) {
-  const passwordHash = await bcrypt.hash('tonebox123', 10)
-  const existingUser = await client.query<{ id: string }>('select id from users where lower(username) = lower($1)', [username])
-
-  if (existingUser.rows[0]) {
-    await client.query('update users set password_hash = $1, role = $2 where id = $3', [passwordHash, role, existingUser.rows[0].id])
-    await client.query(
-      `insert into user_profiles (user_id, display_name)
-       values ($1, $2)
-       on conflict (user_id) do update set display_name = excluded.display_name`,
-      [existingUser.rows[0].id, displayName]
-    )
-    return
-  }
-
-  const insertedUser = await client.query<{ id: string }>(
-    'insert into users (username, password_hash, role) values ($1, $2, $3) returning id',
-    [username, passwordHash, role]
-  )
-  await client.query('insert into user_profiles (user_id, display_name) values ($1, $2)', [insertedUser.rows[0].id, displayName])
-}
 
 async function seedPedalTypes(client: PoolClient) {
   for (const type of pedalTypes) {
@@ -246,12 +238,14 @@ async function seedPedals(client: PoolClient) {
 }
 
 export async function runSeed() {
+  assertSeedEnvironment()
+  const seedUserPassword = getSeedUserPassword()
   const client = await pool.connect()
 
   try {
     await client.query('begin')
-    await seedUser(client, 'ydp', 'admin', 'YDP')
-    await seedUser(client, 'neo', 'customer', 'Neo')
+    await seedUser(client, 'ydp', 'admin', 'YDP', seedUserPassword)
+    await seedUser(client, 'neo', 'customer', 'Neo', seedUserPassword)
     await seedPedalTypes(client)
     await seedToneTags(client)
     await seedPedals(client)

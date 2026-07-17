@@ -1,33 +1,25 @@
 import type { Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 
-type ErrorBody = {
-  error: {
-    code: string
-    message: string
-    details: Record<string, unknown>
-  }
-}
-
-function createErrorBody(code: string, message: string): ErrorBody {
-  return {
-    error: {
-      code,
-      message,
-      details: {},
-    },
-  }
-}
+import { ApiResponse } from '../http/api-response.js'
 
 export function handleNotFound(c: Context) {
-  return c.json(createErrorBody('NOT_FOUND', 'Not found'), 404)
+  return c.json(ApiResponse.error('NOT_FOUND', 'Not found'), 404)
 }
 
 export function handleError(error: Error, c: Context) {
   if (error instanceof HTTPException) {
-    return error.getResponse()
+    const representationHeaders = new Set(['content-encoding', 'content-length', 'content-type', 'transfer-encoding'])
+
+    error.getResponse().headers.forEach((value, name) => {
+      if (!representationHeaders.has(name.toLowerCase())) {
+        c.header(name, value)
+      }
+    })
+
+    return c.json(ApiResponse.error('HTTP_ERROR', error.message), error.status)
   }
 
   console.error(error)
-  return c.json(createErrorBody('INTERNAL_ERROR', 'Internal server error'), 500)
+  return c.json(ApiResponse.error('INTERNAL_ERROR', 'Internal server error'), 500)
 }
