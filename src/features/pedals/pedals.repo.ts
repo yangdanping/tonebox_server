@@ -1,7 +1,7 @@
 import type { Pool } from 'pg'
 
 import { pool } from '../../db/pool.js'
-import type { Pedal, PedalFilters, PedalType, ToneTag } from './pedals.types.js'
+import type { Pedal, PedalAssetSource, PedalFilters, PedalType, ToneTag } from './pedals.types.js'
 
 export type PedalsRepository = {
   listPedals(filters: PedalFilters): Promise<Pedal[]>
@@ -21,7 +21,11 @@ type PedalRow = {
   stock_count: string
   image_url: string | null
   image_alt: string | null
-  asset_source: string
+  asset_source: PedalAssetSource
+  image_credit: string | null
+  image_license: string | null
+  image_license_url: string | null
+  image_source_url: string | null
   audio_preset: Record<string, unknown>
   visual_config: Record<string, unknown>
   is_active: boolean
@@ -54,6 +58,10 @@ function mapPedal(row: PedalRow): Pedal {
     imageUrl: row.image_url,
     imageAlt: row.image_alt,
     assetSource: row.asset_source,
+    imageCredit: row.image_credit,
+    imageLicense: row.image_license,
+    imageLicenseUrl: row.image_license_url,
+    imageSourceUrl: row.image_source_url,
     audioPreset: row.audio_preset,
     visualConfig: row.visual_config,
     isActive: row.is_active,
@@ -83,6 +91,10 @@ function createPedalSelect(whereClauses: string[]) {
       p.image_url,
       p.image_alt,
       p.asset_source,
+      p.image_credit,
+      p.image_license,
+      p.image_license_url,
+      p.image_source_url,
       p.audio_preset,
       p.visual_config,
       p.is_active,

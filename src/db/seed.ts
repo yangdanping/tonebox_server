@@ -12,7 +12,13 @@ type SeedPedal = {
   dailyRate: string
   depositAmount: string
   stockCount: number
+  imageUrl?: string
   imageAlt: string
+  assetSource?: 'pending' | 'reference_photo' | 'inventory_photo'
+  imageCredit?: string
+  imageLicense?: string
+  imageLicenseUrl?: string
+  imageSourceUrl?: string
   audioPreset: Record<string, unknown>
   visualConfig: Record<string, unknown>
   toneTagSlugs: string[]
@@ -49,7 +55,7 @@ const pedals: SeedPedal[] = [
     stockCount: 2,
     imageAlt: 'EarthQuaker Devices Dispatch Master pedal',
     audioPreset: { family: 'delay', mix: 0.58, feedback: 0.42, timeMs: 480, tone: 0.64 },
-    visualConfig: { baseColor: '#7187ff', knobCount: 4, enclosure: 'compact' },
+    visualConfig: { accentColor: '#7187ff' },
     toneTagSlugs: ['wash', 'wide', 'warm'],
   },
   {
@@ -62,8 +68,14 @@ const pedals: SeedPedal[] = [
     depositAmount: '320.00',
     stockCount: 4,
     imageAlt: 'Boss BD-2 Blues Driver pedal',
+    imageUrl: '/images/pedals/boss-bd-2-blues-driver.jpg',
+    assetSource: 'reference_photo',
+    imageCredit: 'El Grafo',
+    imageLicense: 'CC BY-SA 4.0',
+    imageLicenseUrl: 'https://creativecommons.org/licenses/by-sa/4.0/',
+    imageSourceUrl: 'https://commons.wikimedia.org/wiki/File:BOSS_Blues_Driver_BD-2.jpg',
     audioPreset: { family: 'drive', drive: 0.38, tone: 0.58, output: 0.72 },
-    visualConfig: { baseColor: '#2563eb', knobCount: 3, enclosure: 'boss' },
+    visualConfig: { accentColor: '#2563eb', mediaFit: 'contain', mediaPosition: 'center' },
     toneTagSlugs: ['warm', 'punchy', 'bright'],
   },
   {
@@ -77,7 +89,7 @@ const pedals: SeedPedal[] = [
     stockCount: 2,
     imageAlt: 'Boss RV-6 compact reverb pedal',
     audioPreset: { family: 'reverb', mix: 0.5, decay: 0.68, preDelayMs: 34, shimmer: 0.28 },
-    visualConfig: { blueprintTemplate: 'boss-rv-6', baseColor: '#111827', knobCount: 4, enclosure: 'boss' },
+    visualConfig: { accentColor: '#111827' },
     toneTagSlugs: ['wash', 'wide', 'bright'],
   },
   {
@@ -90,8 +102,14 @@ const pedals: SeedPedal[] = [
     depositAmount: '380.00',
     stockCount: 3,
     imageAlt: 'Electro-Harmonix Big Muff Pi pedal',
+    imageUrl: '/images/pedals/electro-harmonix-big-muff-pi.jpg',
+    assetSource: 'reference_photo',
+    imageCredit: 'Skimel',
+    imageLicense: 'CC BY-SA 4.0',
+    imageLicenseUrl: 'https://creativecommons.org/licenses/by-sa/4.0/',
+    imageSourceUrl: 'https://commons.wikimedia.org/wiki/File:Electro_Harmonix_Big_Muff_(cropped).jpg',
     audioPreset: { family: 'drive', drive: 0.82, tone: 0.48, sustain: 0.9 },
-    visualConfig: { baseColor: '#d1d5db', accentColor: '#dc2626', knobCount: 3, enclosure: 'wide' },
+    visualConfig: { accentColor: '#dc2626', mediaFit: 'cover', mediaPosition: 'center' },
     toneTagSlugs: ['grainy', 'sustain', 'wash'],
   },
   {
@@ -105,7 +123,7 @@ const pedals: SeedPedal[] = [
     stockCount: 1,
     imageAlt: 'Strymon blueSky reverb pedal',
     audioPreset: { family: 'reverb', mix: 0.52, decay: 0.74, preDelayMs: 42, shimmer: 0.22 },
-    visualConfig: { baseColor: '#93c5fd', knobCount: 6, enclosure: 'dual-footswitch' },
+    visualConfig: { accentColor: '#93c5fd' },
     toneTagSlugs: ['wide', 'bright', 'wash'],
   },
   {
@@ -119,7 +137,7 @@ const pedals: SeedPedal[] = [
     stockCount: 2,
     imageAlt: 'MXR Carbon Copy analog delay pedal',
     audioPreset: { family: 'delay', mix: 0.36, feedback: 0.28, timeMs: 165, modulation: 0.18 },
-    visualConfig: { baseColor: '#166534', knobCount: 3, enclosure: 'compact' },
+    visualConfig: { accentColor: '#166534' },
     toneTagSlugs: ['slapback', 'warm', 'punchy'],
   },
   {
@@ -132,8 +150,14 @@ const pedals: SeedPedal[] = [
     depositAmount: '520.00',
     stockCount: 2,
     imageAlt: 'Walrus Audio Julia chorus vibrato pedal',
+    imageUrl: '/images/pedals/walrus-audio-julia.jpg',
+    assetSource: 'reference_photo',
+    imageCredit: 'Guitar Chalk',
+    imageLicense: 'CC BY 2.0',
+    imageLicenseUrl: 'https://creativecommons.org/licenses/by/2.0/',
+    imageSourceUrl: 'https://commons.wikimedia.org/wiki/File:Walrus_Audio_Julia_Analog_Chorus_and_Vibrato_Pedal.jpg',
     audioPreset: { family: 'modulation', rate: 0.34, depth: 0.62, lag: 0.48, mix: 0.5 },
-    visualConfig: { baseColor: '#14b8a6', knobCount: 5, enclosure: 'compact' },
+    visualConfig: { accentColor: '#14b8a6', mediaFit: 'cover', mediaPosition: 'center' },
     toneTagSlugs: ['wide', 'warm', 'bright'],
   },
 ]
@@ -183,11 +207,20 @@ async function seedPedals(client: PoolClient) {
          daily_rate,
          deposit_amount,
          stock_count,
+         image_url,
          image_alt,
+         asset_source,
+         image_credit,
+         image_license,
+         image_license_url,
+         image_source_url,
          audio_preset,
          visual_config
        )
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb)
+       values (
+         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+         $12, $13, $14, $15, $16::jsonb, $17::jsonb
+       )
        on conflict (slug) do update set
          type_id = excluded.type_id,
          brand = excluded.brand,
@@ -196,7 +229,13 @@ async function seedPedals(client: PoolClient) {
          daily_rate = excluded.daily_rate,
          deposit_amount = excluded.deposit_amount,
          stock_count = excluded.stock_count,
+         image_url = excluded.image_url,
          image_alt = excluded.image_alt,
+         asset_source = excluded.asset_source,
+         image_credit = excluded.image_credit,
+         image_license = excluded.image_license,
+         image_license_url = excluded.image_license_url,
+         image_source_url = excluded.image_source_url,
          audio_preset = excluded.audio_preset,
          visual_config = excluded.visual_config,
          is_active = true
@@ -210,7 +249,13 @@ async function seedPedals(client: PoolClient) {
         pedal.dailyRate,
         pedal.depositAmount,
         pedal.stockCount,
+        pedal.imageUrl ?? null,
         pedal.imageAlt,
+        pedal.assetSource ?? 'pending',
+        pedal.imageCredit ?? null,
+        pedal.imageLicense ?? null,
+        pedal.imageLicenseUrl ?? null,
+        pedal.imageSourceUrl ?? null,
         JSON.stringify(pedal.audioPreset),
         JSON.stringify(pedal.visualConfig),
       ]

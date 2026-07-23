@@ -14,6 +14,7 @@ describeIntegration('PostgreSQL pedals repository', () => {
 
   it('lists seeded pedals with database values mapped to API types', async () => {
     const pedals = await repository.listPedals({})
+    const bluesDriver = pedals.find((pedal) => pedal.slug === 'boss-bd-2-blues-driver')
 
     expect(pedals.length).toBeGreaterThan(0)
     expect(pedals.every((pedal) => typeof pedal.id === 'string')).toBe(true)
@@ -22,6 +23,14 @@ describeIntegration('PostgreSQL pedals repository', () => {
     expect(pedals.every((pedal) => Number.isSafeInteger(pedal.stockCount))).toBe(true)
     expect(pedals.every((pedal) => !Array.isArray(pedal.audioPreset) && typeof pedal.audioPreset === 'object')).toBe(true)
     expect(pedals.every((pedal) => !Array.isArray(pedal.visualConfig) && typeof pedal.visualConfig === 'object')).toBe(true)
+    expect(bluesDriver).toMatchObject({
+      assetSource: 'reference_photo',
+      imageUrl: '/images/pedals/boss-bd-2-blues-driver.jpg',
+      imageCredit: 'El Grafo',
+      imageLicense: 'CC BY-SA 4.0',
+      imageLicenseUrl: 'https://creativecommons.org/licenses/by-sa/4.0/',
+      imageSourceUrl: 'https://commons.wikimedia.org/wiki/File:BOSS_Blues_Driver_BD-2.jpg',
+    })
   })
 
   it('applies type, tone-tag, search, and availability filters together', async () => {
@@ -61,5 +70,39 @@ describeIntegration('PostgreSQL pedals repository', () => {
 
     expect(migration.rows).toEqual([{ version: '002_drop_unused_catalog_search_index.sql' }])
     expect(index.rows).toEqual([])
+  })
+
+  it('has applied media integrity constraints', async () => {
+    const migration = await pool.query<{ version: string }>(
+      'select version from schema_migrations where version = $1',
+      ['003_authentic_product_media.sql']
+    )
+    const constraint = await pool.query<{ definition: string }>(
+      `select pg_get_constraintdef(oid) as definition
+       from pg_constraint
+       where conrelid = 'pedals'::regclass
+         and conname = 'pedals_media_integrity_check'`
+    )
+
+    expect(migration.rows).toEqual([{ version: '003_authentic_product_media.sql' }])
+    expect(constraint.rows[0]?.definition).toContain('reference_photo')
+    expect(constraint.rows[0]?.definition).toContain('image_license_url')
+
+    const client = await pool.connect()
+
+    try {
+      await client.query('begin')
+      await expect(
+        client.query(
+          `update pedals
+           set asset_source = 'reference_photo',
+               image_url = '/images/pedals/unlicensed.jpg'
+           where slug = 'earthquaker-dispatch-master'`
+        )
+      ).rejects.toMatchObject({ constraint: 'pedals_media_integrity_check' })
+    } finally {
+      await client.query('rollback')
+      client.release()
+    }
   })
 })

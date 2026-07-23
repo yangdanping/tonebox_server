@@ -11,6 +11,8 @@ export type ToneTag = {
   color: string | null
 }
 
+export type PedalAssetSource = 'pending' | 'reference_photo' | 'inventory_photo'
+
 export type Pedal = {
   id: string
   slug: string
@@ -22,7 +24,11 @@ export type Pedal = {
   stockCount: number
   imageUrl: string | null
   imageAlt: string | null
-  assetSource: string
+  assetSource: PedalAssetSource
+  imageCredit: string | null
+  imageLicense: string | null
+  imageLicenseUrl: string | null
+  imageSourceUrl: string | null
   audioPreset: Record<string, unknown>
   visualConfig: Record<string, unknown>
   isActive: boolean
