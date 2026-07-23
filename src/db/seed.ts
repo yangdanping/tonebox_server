@@ -30,6 +30,7 @@ const pedalTypes = [
   { slug: 'reverb', name: 'Reverb', sortOrder: 30 },
   { slug: 'modulation', name: 'Modulation', sortOrder: 40 },
   { slug: 'fuzz', name: 'Fuzz', sortOrder: 50 },
+  { slug: 'tuner', name: 'Tuner', sortOrder: 60 },
 ]
 
 const toneTags = [
@@ -159,6 +160,48 @@ const pedals: SeedPedal[] = [
     audioPreset: { family: 'modulation', rate: 0.34, depth: 0.62, lag: 0.48, mix: 0.5 },
     visualConfig: { accentColor: '#14b8a6', mediaFit: 'cover', mediaPosition: 'center' },
     toneTagSlugs: ['wide', 'warm', 'bright'],
+  },
+  {
+    slug: 'walrus-audio-voyager',
+    typeSlug: 'drive',
+    brand: 'Walrus Audio',
+    model: 'Voyager',
+    description: 'A low-gain preamp and overdrive for touch-sensitive boost, edge-of-breakup rhythm, and warm lead focus.',
+    dailyRate: '34.00',
+    depositAmount: '420.00',
+    stockCount: 2,
+    imageAlt: 'Walrus Audio Voyager preamp and overdrive pedal',
+    imageUrl: '/images/pedals/walrus-audio-voyager.png',
+    assetSource: 'reference_photo',
+    imageCredit: 'FAVPNG contributor',
+    imageLicense: 'Editorial Use — mock only',
+    imageLicenseUrl: 'https://favpng.com/txt_terms',
+    imageSourceUrl:
+      'https://favpng.com/png_view/voyager-effects-processors-pedals-distortion-preamplifier-sound-delay-png/xC50Q9d1',
+    audioPreset: { family: 'drive', drive: 0.46, tone: 0.54, output: 0.72 },
+    visualConfig: { accentColor: '#b8e6ba', mediaFit: 'contain', mediaPosition: 'center' },
+    toneTagSlugs: ['warm', 'bright', 'punchy'],
+  },
+  {
+    slug: 'boss-tu-3-chromatic-tuner',
+    typeSlug: 'tuner',
+    brand: 'Boss',
+    model: 'TU-3 Chromatic Tuner',
+    description: 'A buffered chromatic pedal tuner with a high-brightness meter and guitar or bass tuning modes.',
+    dailyRate: '18.00',
+    depositAmount: '220.00',
+    stockCount: 3,
+    imageAlt: 'Boss TU-3 Chromatic Tuner pedal',
+    imageUrl: '/images/pedals/boss-tu-3-chromatic-tuner.png',
+    assetSource: 'reference_photo',
+    imageCredit: 'FAVPNG contributor',
+    imageLicense: 'Editorial Use — mock only',
+    imageLicenseUrl: 'https://favpng.com/txt_terms',
+    imageSourceUrl:
+      'https://favpng.com/png_view/guitar-electronic-tuner-effects-processors-pedals-boss-tu-3-chromatic-tuner-boss-corporation-pedalboard-png/fdkdNU3y',
+    audioPreset: { family: 'utility', mode: 'chromatic', referencePitchHz: 440, bypass: 'buffered' },
+    visualConfig: { accentColor: '#f04b32', mediaFit: 'contain', mediaPosition: 'center' },
+    toneTagSlugs: [],
   },
 ]
 

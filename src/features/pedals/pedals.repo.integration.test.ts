@@ -33,6 +33,42 @@ describeIntegration('PostgreSQL pedals repository', () => {
     })
   })
 
+  it('includes the user-provided Voyager and TU-3 mock records', async () => {
+    const pedals = await repository.listPedals({})
+    const voyager = pedals.find((pedal) => pedal.slug === 'walrus-audio-voyager')
+    const tuner = pedals.find((pedal) => pedal.slug === 'boss-tu-3-chromatic-tuner')
+    const pedalTypes = await repository.listPedalTypes()
+
+    expect(pedals).toHaveLength(9)
+    expect(voyager).toMatchObject({
+      brand: 'Walrus Audio',
+      model: 'Voyager',
+      assetSource: 'reference_photo',
+      imageUrl: '/images/pedals/walrus-audio-voyager.png',
+      imageCredit: 'FAVPNG contributor',
+      imageLicense: 'Editorial Use — mock only',
+      imageLicenseUrl: 'https://favpng.com/txt_terms',
+      imageSourceUrl:
+        'https://favpng.com/png_view/voyager-effects-processors-pedals-distortion-preamplifier-sound-delay-png/xC50Q9d1',
+      type: expect.objectContaining({ slug: 'drive' }),
+    })
+    expect(tuner).toMatchObject({
+      brand: 'Boss',
+      model: 'TU-3 Chromatic Tuner',
+      assetSource: 'reference_photo',
+      imageUrl: '/images/pedals/boss-tu-3-chromatic-tuner.png',
+      imageCredit: 'FAVPNG contributor',
+      imageLicense: 'Editorial Use — mock only',
+      imageLicenseUrl: 'https://favpng.com/txt_terms',
+      imageSourceUrl:
+        'https://favpng.com/png_view/guitar-electronic-tuner-effects-processors-pedals-boss-tu-3-chromatic-tuner-boss-corporation-pedalboard-png/fdkdNU3y',
+      type: expect.objectContaining({ slug: 'tuner' }),
+    })
+    expect(pedalTypes).toEqual(
+      expect.arrayContaining([expect.objectContaining({ slug: 'tuner', name: 'Tuner' })])
+    )
+  })
+
   it('applies type, tone-tag, search, and availability filters together', async () => {
     const pedals = await repository.listPedals({
       type: 'delay',
