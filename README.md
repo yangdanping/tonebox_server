@@ -2,7 +2,7 @@
 
 ToneBox Server 是效果器租赁原型的 Hono + PostgreSQL 后端。它提供公开目录、数据库 session、customer 订单和 admin 库存确认接口，并把身份、金额和库存并发规则保留在服务端边界。
 
-跨前后端的当前状态、架构、决策和 Agent 案例位于同级前端仓库 [`tonebox/docs`](../tonebox/docs/project-status.md)。本文只维护后端独立启动和开发所需的信息。
+跨前后端的当前状态、架构、决策和 Agent 案例位于同级前端仓库 [`tonebox/docs`](../tonebox/docs/project-status.md)，下一会话从唯一的 [`tonebox/HANDOFF.md`](../tonebox/HANDOFF.md) 继续。本文只维护后端独立启动和开发所需的信息。
 
 ## 技术栈
 
