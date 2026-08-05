@@ -1,18 +1,24 @@
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 
+import { createAuthRoutes } from './features/auth/auth.routes.js'
+import { createPostgresAuthRepository, type AuthRepository } from './features/auth/auth.repo.js'
+import type { AuthEnv } from './features/auth/auth.types.js'
 import { createPedalsRoutes } from './features/pedals/pedals.routes.js'
 import { createPostgresPedalsRepository, type PedalsRepository } from './features/pedals/pedals.repo.js'
 import { handleError, handleNotFound } from './middleware/error.js'
 
 export type AppDependencies = {
   pedalsRepository?: PedalsRepository
+  authRepository?: AuthRepository
   corsOrigin?: string
+  nodeEnv?: string
+  now?: () => Date
 }
 
 function getCorsOrigin(configuredOrigin = process.env.CORS_ORIGIN) {
   if (configuredOrigin === undefined) {
-    return '*'
+    return ''
   }
 
   const origins = configuredOrigin
@@ -24,14 +30,19 @@ function getCorsOrigin(configuredOrigin = process.env.CORS_ORIGIN) {
 }
 
 export function createApp(dependencies: AppDependencies = {}) {
-  const app = new Hono()
+  const app = new Hono<AuthEnv>()
   const pedalsRepository = dependencies.pedalsRepository ?? createPostgresPedalsRepository()
+  const authRepository = dependencies.authRepository ?? createPostgresAuthRepository()
   const corsOrigin = getCorsOrigin(dependencies.corsOrigin)
+  const now = dependencies.now ?? (() => new Date())
 
   app.use('*', async (c, next) => {
     await next()
 
-    if (c.req.header('Access-Control-Request-Private-Network') === 'true') {
+    if (
+      c.req.header('Access-Control-Request-Private-Network') === 'true' &&
+      c.res.headers.has('Access-Control-Allow-Origin')
+    ) {
       c.header('Access-Control-Allow-Private-Network', 'true')
     }
   })
@@ -40,7 +51,8 @@ export function createApp(dependencies: AppDependencies = {}) {
     '*',
     cors({
       origin: corsOrigin,
-      allowMethods: ['GET', 'OPTIONS'],
+      allowMethods: ['GET', 'POST', 'PATCH', 'OPTIONS'],
+      credentials: true,
       maxAge: 600,
     })
   )
@@ -54,6 +66,14 @@ export function createApp(dependencies: AppDependencies = {}) {
         },
         200
       )
+    )
+    .route(
+      '/',
+      createAuthRoutes({
+        repository: authRepository,
+        now,
+        nodeEnv: dependencies.nodeEnv,
+      })
     )
     .route('/', createPedalsRoutes({ repository: pedalsRepository }))
 

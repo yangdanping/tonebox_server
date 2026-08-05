@@ -64,6 +64,17 @@ describe('app', () => {
     expect(res.headers.get('Access-Control-Allow-Origin')).toBeNull()
   })
 
+  it('does not use a wildcard when no browser origin is configured', async () => {
+    const corsApp = createApp({ corsOrigin: '' })
+
+    const res = await corsApp.request('/health', {
+      headers: { Origin: 'http://localhost:5173' },
+    })
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBeNull()
+  })
+
   it('handles private network preflight requests from the frontend origin', async () => {
     const corsApp = createApp({ corsOrigin: 'http://localhost:5173' })
 
@@ -78,7 +89,9 @@ describe('app', () => {
 
     expect(res.status).toBe(204)
     expect(res.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173')
-    expect(res.headers.get('Access-Control-Allow-Methods')).toContain('GET')
+    expect(res.headers.get('Access-Control-Allow-Credentials')).toBe('true')
+    expect(res.headers.get('Access-Control-Allow-Methods')).toContain('POST')
+    expect(res.headers.get('Access-Control-Allow-Methods')).toContain('PATCH')
     expect(res.headers.get('Access-Control-Allow-Private-Network')).toBe('true')
   })
 })
