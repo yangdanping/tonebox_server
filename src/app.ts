@@ -4,6 +4,8 @@ import { cors } from 'hono/cors'
 import { createAuthRoutes } from './features/auth/auth.routes.js'
 import { createPostgresAuthRepository, type AuthRepository } from './features/auth/auth.repo.js'
 import type { AuthEnv } from './features/auth/auth.types.js'
+import { createPostgresOrdersRepository, type OrdersRepository } from './features/orders/orders.repo.js'
+import { createOrdersRoutes } from './features/orders/orders.routes.js'
 import { createPedalsRoutes } from './features/pedals/pedals.routes.js'
 import { createPostgresPedalsRepository, type PedalsRepository } from './features/pedals/pedals.repo.js'
 import { handleError, handleNotFound } from './middleware/error.js'
@@ -11,6 +13,7 @@ import { handleError, handleNotFound } from './middleware/error.js'
 export type AppDependencies = {
   pedalsRepository?: PedalsRepository
   authRepository?: AuthRepository
+  ordersRepository?: OrdersRepository
   corsOrigin?: string
   nodeEnv?: string
   now?: () => Date
@@ -33,6 +36,7 @@ export function createApp(dependencies: AppDependencies = {}) {
   const app = new Hono<AuthEnv>()
   const pedalsRepository = dependencies.pedalsRepository ?? createPostgresPedalsRepository()
   const authRepository = dependencies.authRepository ?? createPostgresAuthRepository()
+  const ordersRepository = dependencies.ordersRepository ?? createPostgresOrdersRepository()
   const corsOrigin = getCorsOrigin(dependencies.corsOrigin)
   const now = dependencies.now ?? (() => new Date())
 
@@ -73,6 +77,14 @@ export function createApp(dependencies: AppDependencies = {}) {
         repository: authRepository,
         now,
         nodeEnv: dependencies.nodeEnv,
+      })
+    )
+    .route(
+      '/',
+      createOrdersRoutes({
+        authRepository,
+        ordersRepository,
+        now,
       })
     )
     .route('/', createPedalsRoutes({ repository: pedalsRepository }))

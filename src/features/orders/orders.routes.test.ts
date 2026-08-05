@@ -1,0 +1,262 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { createApp } from '../../app.js'
+import type { AuthRepository } from '../auth/auth.repo.js'
+import type { AuthUser } from '../auth/auth.types.js'
+import { OrderDomainError } from './orders.errors.js'
+import type { OrdersRepository } from './orders.repo.js'
+import type { OrderDetail } from './orders.types.js'
+
+const now = new Date('2026-08-05T05:00:00.000Z')
+const customer: AuthUser = {
+  id: '2',
+  username: 'neo',
+  role: 'customer',
+  displayName: 'Neo',
+}
+const admin: AuthUser = {
+  id: '1',
+  username: 'ydp',
+  role: 'admin',
+  displayName: 'YDP',
+}
+const orderInput = {
+  pedalId: '1',
+  rentalStartDate: '2026-08-06',
+  rentalEndDate: '2026-08-08',
+  shippingName: 'Neo',
+  shippingPhone: '13800138000',
+  shippingAddress: '上海市静安区测试路 1 号',
+}
+const order: OrderDetail = {
+  id: '10',
+  userId: customer.id,
+  customerDisplayName: customer.displayName,
+  status: 'pending',
+  rentalStartDate: orderInput.rentalStartDate,
+  rentalEndDate: orderInput.rentalEndDate,
+  rentalDays: 3,
+  subtotalAmount: '135.00',
+  depositAmount: '600.00',
+  totalDueAmount: '735.00',
+  shippingName: orderInput.shippingName,
+  shippingPhone: orderInput.shippingPhone,
+  shippingAddress: orderInput.shippingAddress,
+  createdAt: '2026-08-05T05:00:00.000Z',
+  updatedAt: '2026-08-05T05:00:00.000Z',
+  item: {
+    pedalId: orderInput.pedalId,
+    brand: 'EarthQuaker Devices',
+    model: 'Dispatch Master',
+    dailyRate: '45.00',
+    depositAmount: '600.00',
+    quantity: 1,
+  },
+  events: [
+    {
+      id: '1',
+      type: 'order_created',
+      title: 'Rental request submitted',
+      description: '',
+      createdAt: '2026-08-05T05:00:00.000Z',
+    },
+  ],
+}
+
+function createAuthRepository(user: AuthUser | null): AuthRepository {
+  return {
+    findLoginUser: vi.fn().mockResolvedValue(null),
+    createSession: vi.fn().mockResolvedValue(undefined),
+    findUserBySessionHash: vi.fn().mockResolvedValue(user),
+    deleteSession: vi.fn().mockResolvedValue(undefined),
+  }
+}
+
+function createOrdersRepository(overrides: Partial<OrdersRepository> = {}): OrdersRepository {
+  return {
+    createOrder: vi.fn().mockResolvedValue(order),
+    listCustomerOrders: vi.fn().mockResolvedValue([order]),
+    getOrderById: vi.fn().mockResolvedValue(order),
+    ...overrides,
+  }
+}
+
+function jsonRequest(body: unknown) {
+  return {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Cookie: 'tonebox_session=test-token',
+    },
+    body: JSON.stringify(body),
+  }
+}
+
+describe('customer order routes', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('creates a pending order for the authenticated customer', async () => {
+    const repository = createOrdersRepository()
+    const app = createApp({
+      authRepository: createAuthRepository(customer),
+      ordersRepository: repository,
+      now: () => now,
+    })
+
+    const res = await app.request('/orders', jsonRequest(orderInput))
+
+    expect(res.status).toBe(201)
+    await expect(res.json()).resolves.toEqual({ data: order })
+    expect(repository.createOrder).toHaveBeenCalledWith(customer.id, orderInput, '2026-08-05')
+  })
+
+  it('requires a customer session before creating an order', async () => {
+    const repository = createOrdersRepository()
+    const unauthenticated = createApp({
+      authRepository: createAuthRepository(null),
+      ordersRepository: repository,
+      now: () => now,
+    })
+    const adminApp = createApp({
+      authRepository: createAuthRepository(admin),
+      ordersRepository: repository,
+      now: () => now,
+    })
+
+    const unauthenticatedRes = await unauthenticated.request('/orders',
+      jsonRequest(orderInput)
+    )
+    const adminRes = await adminApp.request('/orders', jsonRequest(orderInput))
+
+    expect(unauthenticatedRes.status).toBe(401)
+    expect(adminRes.status).toBe(403)
+    expect(repository.createOrder).not.toHaveBeenCalled()
+  })
+
+  it('rejects invalid fields and past rental dates before the repository', async () => {
+    const repository = createOrdersRepository()
+    const app = createApp({
+      authRepository: createAuthRepository(customer),
+      ordersRepository: repository,
+      now: () => now,
+    })
+
+    const invalidField = await app.request('/orders',
+      jsonRequest({ ...orderInput, shippingPhone: '123' })
+    )
+    const pastDate = await app.request('/orders',
+      jsonRequest({
+        ...orderInput,
+        rentalStartDate: '2026-08-04',
+        rentalEndDate: '2026-08-05',
+      })
+    )
+
+    expect(invalidField.status).toBe(400)
+    expect(pastDate.status).toBe(400)
+    await expect(pastDate.json()).resolves.toMatchObject({
+      error: { code: 'INVALID_ORDER' },
+    })
+    expect(repository.createOrder).not.toHaveBeenCalled()
+  })
+
+  it('maps unavailable pedals to a stable conflict response', async () => {
+    const repository = createOrdersRepository({
+      createOrder: vi
+        .fn()
+        .mockRejectedValue(new OrderDomainError('PEDAL_UNAVAILABLE', 'Pedal is not available')),
+    })
+    const app = createApp({
+      authRepository: createAuthRepository(customer),
+      ordersRepository: repository,
+      now: () => now,
+    })
+
+    const res = await app.request('/orders', jsonRequest(orderInput))
+
+    expect(res.status).toBe(409)
+    await expect(res.json()).resolves.toEqual({
+      error: {
+        code: 'PEDAL_UNAVAILABLE',
+        message: 'Pedal is not available',
+        details: {},
+      },
+    })
+  })
+
+  it('does not disguise unexpected repository failures as customer input errors', async () => {
+    const repository = createOrdersRepository({
+      createOrder: vi.fn().mockRejectedValue(new Error('database offline')),
+    })
+    const app = createApp({
+      authRepository: createAuthRepository(customer),
+      ordersRepository: repository,
+      now: () => now,
+    })
+
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const res = await app.request('/orders', jsonRequest(orderInput))
+
+    expect(res.status).toBe(500)
+    await expect(res.json()).resolves.toMatchObject({
+      error: { code: 'INTERNAL_ERROR' },
+    })
+    consoleError.mockRestore()
+  })
+
+  it('lists only the authenticated customer orders', async () => {
+    const repository = createOrdersRepository()
+    const app = createApp({
+      authRepository: createAuthRepository(customer),
+      ordersRepository: repository,
+      now: () => now,
+    })
+
+    const res = await app.request('/orders', {
+      headers: { Cookie: 'tonebox_session=test-token' },
+    })
+
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toEqual({ data: [order] })
+    expect(repository.listCustomerOrders).toHaveBeenCalledWith(customer.id)
+  })
+
+  it.each([
+    [customer, customer.id],
+    [admin, undefined],
+  ])('loads an order with the correct ownership scope for $role', async (user, customerUserId) => {
+    const repository = createOrdersRepository()
+    const app = createApp({
+      authRepository: createAuthRepository(user),
+      ordersRepository: repository,
+      now: () => now,
+    })
+
+    const res = await app.request('/orders/10', {
+      headers: { Cookie: 'tonebox_session=test-token' },
+    })
+
+    expect(res.status).toBe(200)
+    expect(repository.getOrderById).toHaveBeenCalledWith('10', customerUserId)
+  })
+
+  it('hides missing and out-of-scope orders behind not found', async () => {
+    const repository = createOrdersRepository({
+      getOrderById: vi.fn().mockResolvedValue(null),
+    })
+    const app = createApp({
+      authRepository: createAuthRepository(customer),
+      ordersRepository: repository,
+      now: () => now,
+    })
+
+    const res = await app.request('/orders/999', {
+      headers: { Cookie: 'tonebox_session=test-token' },
+    })
+
+    expect(res.status).toBe(404)
+    await expect(res.json()).resolves.toMatchObject({
+      error: { code: 'ORDER_NOT_FOUND' },
+    })
+  })
+})

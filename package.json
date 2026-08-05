@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "test": "vitest run",
-    "test:integration": "RUN_DB_INTEGRATION=true vitest run src/features/pedals/pedals.repo.integration.test.ts",
+    "test:integration": "RUN_DB_INTEGRATION=true vitest run src/features/pedals/pedals.repo.integration.test.ts src/features/orders/orders.repo.integration.test.ts",
     "test:watch": "vitest",
     "build": "tsc --noEmit",
     "db:migrate": "tsx src/db/migrate.ts",
