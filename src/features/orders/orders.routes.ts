@@ -8,7 +8,12 @@ import type { AuthEnv } from '../auth/auth.types.js'
 import { getBusinessDate, validateRentalPeriod } from './orders.calculations.js'
 import { OrderDomainError } from './orders.errors.js'
 import type { OrdersRepository } from './orders.repo.js'
-import { createOrderSchema, orderIdParamSchema } from './orders.schemas.js'
+import {
+  adminOrdersQuerySchema,
+  createOrderSchema,
+  orderIdParamSchema,
+  transitionOrderSchema,
+} from './orders.schemas.js'
 
 type CreateOrdersRoutesOptions = {
   authRepository: AuthRepository
@@ -31,6 +36,38 @@ const validateOrderId = zValidator('param', orderIdParamSchema, (result, c) => {
   }
 })
 
+const validateAdminOrdersQuery = zValidator(
+  'query',
+  adminOrdersQuerySchema,
+  (result, c) => {
+    if (!result.success) {
+      return c.json(
+        ApiResponse.error('INVALID_PARAM', 'Invalid order status', {
+          field: 'status',
+        }),
+        400
+      )
+    }
+  }
+)
+
+const validateTransitionOrder = zValidator(
+  'json',
+  transitionOrderSchema,
+  (result, c) => {
+    if (!result.success) {
+      return c.json(
+        ApiResponse.error(
+          'INVALID_ORDER_TRANSITION',
+          'Order status must be confirmed or cancelled',
+          { field: 'status' }
+        ),
+        400
+      )
+    }
+  }
+)
+
 function orderErrorResponse(error: unknown) {
   if (!(error instanceof OrderDomainError)) {
     return null
@@ -49,6 +86,7 @@ export function createOrdersRoutes({
   const routes = new Hono<AuthEnv>()
   const authenticate = requireUser({ repository: authRepository, now })
   const requireCustomer = requireRole('customer')
+  const requireAdmin = requireRole('admin')
 
   return routes
     .post('/orders', authenticate, requireCustomer, validateCreateOrder, async (c) => {
@@ -94,4 +132,50 @@ export function createOrdersRoutes({
 
       return c.json(ApiResponse.success(order), 200)
     })
+    .get(
+      '/admin/orders',
+      authenticate,
+      requireAdmin,
+      validateAdminOrdersQuery,
+      async (c) => {
+        const orders = await ordersRepository.listAdminOrders(
+          c.req.valid('query').status
+        )
+
+        return c.json(ApiResponse.success(orders), 200)
+      }
+    )
+    .patch(
+      '/admin/orders/:id/status',
+      authenticate,
+      requireAdmin,
+      validateOrderId,
+      validateTransitionOrder,
+      async (c) => {
+        try {
+          const order = await ordersRepository.transitionPendingOrder(
+            c.req.valid('param').id,
+            c.req.valid('json').status,
+            c.get('authUser').id
+          )
+
+          if (!order) {
+            return c.json(
+              ApiResponse.error('ORDER_NOT_FOUND', 'Order not found'),
+              404
+            )
+          }
+
+          return c.json(ApiResponse.success(order), 200)
+        } catch (error) {
+          const response = orderErrorResponse(error)
+
+          if (!response) {
+            throw error
+          }
+
+          return c.json(response.body, response.status)
+        }
+      }
+    )
 }

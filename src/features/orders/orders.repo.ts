@@ -3,12 +3,24 @@ import type { Pool, PoolClient } from 'pg'
 import { pool } from '../../db/pool.js'
 import { calculateOrderAmounts, validateRentalPeriod } from './orders.calculations.js'
 import { OrderDomainError } from './orders.errors.js'
-import type { CreateOrderInput, OrderDetail, OrderEvent, OrderStatus } from './orders.types.js'
+import type {
+  CreateOrderInput,
+  OrderDetail,
+  OrderEvent,
+  OrderStatus,
+  TransitionOrderStatus,
+} from './orders.types.js'
 
 export interface OrdersRepository {
   createOrder(userId: string, input: CreateOrderInput, today: string): Promise<OrderDetail>
   listCustomerOrders(userId: string): Promise<OrderDetail[]>
+  listAdminOrders(status: OrderStatus): Promise<OrderDetail[]>
   getOrderById(orderId: string, customerUserId?: string): Promise<OrderDetail | null>
+  transitionPendingOrder(
+    orderId: string,
+    status: TransitionOrderStatus,
+    adminUserId: string
+  ): Promise<OrderDetail | null>
 }
 
 type Queryable = Pick<PoolClient, 'query'>
@@ -44,6 +56,14 @@ type OrderRow = {
   item_deposit_amount: string
   quantity: string
   events: OrderEvent[]
+}
+
+type PendingOrderRow = {
+  status: OrderStatus
+  pedal_id: string
+  rental_start_date: string
+  rental_end_date: string
+  quantity: string
 }
 
 function toSafeInteger(value: string, field: string) {
@@ -253,6 +273,10 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
       return queryOrders(database, 'o.user_id = $1', [userId])
     },
 
+    listAdminOrders(status) {
+      return queryOrders(database, 'o.status = $1', [status])
+    },
+
     async getOrderById(orderId, customerUserId) {
       const values: unknown[] = [orderId]
       let whereClause = 'o.id = $1'
@@ -265,6 +289,130 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
       const orders = await queryOrders(database, whereClause, values)
 
       return orders[0] ?? null
+    },
+
+    async transitionPendingOrder(orderId, status, adminUserId) {
+      const client = await database.connect()
+
+      try {
+        await client.query('begin')
+        const pendingResult = await client.query<PendingOrderRow>(
+          `select
+             o.status,
+             oi.pedal_id::text as pedal_id,
+             to_char(o.rental_start_date, 'YYYY-MM-DD') as rental_start_date,
+             to_char(o.rental_end_date, 'YYYY-MM-DD') as rental_end_date,
+             oi.quantity::text as quantity
+           from orders o
+           join order_items oi on oi.order_id = o.id
+           where o.id = $1
+           for update of o`,
+          [orderId]
+        )
+        const pendingOrder = pendingResult.rows[0]
+
+        if (!pendingOrder) {
+          await client.query('rollback')
+          return null
+        }
+
+        if (pendingOrder.status !== 'pending') {
+          throw new OrderDomainError(
+            'INVALID_ORDER_TRANSITION',
+            'Only pending orders can be confirmed or cancelled'
+          )
+        }
+
+        if (status === 'confirmed') {
+          const pedalResult = await client.query<{
+            is_active: boolean
+            stock_count: string
+          }>(
+            `select is_active, stock_count::text as stock_count
+             from pedals
+             where id = $1
+             for update`,
+            [pendingOrder.pedal_id]
+          )
+          const pedal = pedalResult.rows[0]
+
+          if (!pedal?.is_active) {
+            throw new OrderDomainError(
+              'INSUFFICIENT_AVAILABILITY',
+              'No inventory remains for this rental period'
+            )
+          }
+
+          const reservedResult = await client.query<{ reserved_quantity: string }>(
+            `select coalesce(sum(oi.quantity), 0)::text as reserved_quantity
+             from orders reserved_order
+             join order_items oi on oi.order_id = reserved_order.id
+             where oi.pedal_id = $1
+               and reserved_order.id <> $2
+               and reserved_order.status = any($3::text[])
+               and daterange(
+                 reserved_order.rental_start_date,
+                 reserved_order.rental_end_date,
+                 '[]'
+               ) && daterange($4::date, $5::date, '[]')`,
+            [
+              pendingOrder.pedal_id,
+              orderId,
+              ['confirmed', 'packing', 'shipped', 'delivered'],
+              pendingOrder.rental_start_date,
+              pendingOrder.rental_end_date,
+            ]
+          )
+          const reservedQuantity = BigInt(
+            reservedResult.rows[0]?.reserved_quantity ?? '0'
+          )
+          const requestedQuantity = BigInt(pendingOrder.quantity)
+
+          if (reservedQuantity + requestedQuantity > BigInt(pedal.stock_count)) {
+            throw new OrderDomainError(
+              'INSUFFICIENT_AVAILABILITY',
+              'No inventory remains for this rental period'
+            )
+          }
+        }
+
+        const event =
+          status === 'confirmed'
+            ? {
+                type: 'order_confirmed',
+                title: 'Rental request confirmed',
+              }
+            : {
+                type: 'order_cancelled',
+                title: 'Rental request cancelled',
+              }
+
+        await client.query(
+          `update orders
+           set status = $2, updated_at = now()
+           where id = $1`,
+          [orderId, status]
+        )
+        await client.query(
+          `insert into order_events (
+             order_id, event_type, title, description, created_by_user_id
+           ) values ($1, $2, $3, '', $4)`,
+          [orderId, event.type, event.title, adminUserId]
+        )
+        const transitioned = await queryOrders(client, 'o.id = $1', [orderId])
+
+        if (!transitioned[0]) {
+          throw new Error('Transitioned order could not be loaded')
+        }
+
+        await client.query('commit')
+        return transitioned[0]
+      } catch (error) {
+        await client.query('rollback')
+        throw error
+      } finally {
+        client.release()
+      }
     },
   }
 }

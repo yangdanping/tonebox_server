@@ -1,8 +1,12 @@
 import type { z } from 'zod'
 
-import type { createOrderSchema } from './orders.schemas.js'
+import type {
+  createOrderSchema,
+  transitionOrderSchema,
+} from './orders.schemas.js'
 
 export type CreateOrderInput = z.infer<typeof createOrderSchema>
+export type TransitionOrderStatus = z.infer<typeof transitionOrderSchema>['status']
 
 export type OrderStatus =
   | 'pending'

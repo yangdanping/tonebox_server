@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import { createOrderSchema } from './orders.schemas.js'
+import {
+  adminOrdersQuerySchema,
+  createOrderSchema,
+  transitionOrderSchema,
+} from './orders.schemas.js'
 
 describe('create order schema', () => {
   it('accepts and trims the bounded customer order input', () => {
@@ -44,4 +48,24 @@ describe('create order schema', () => {
 
     expect(result.success).toBe(false)
   })
+})
+
+describe('admin order schemas', () => {
+  it('defaults the admin queue to pending orders', () => {
+    expect(adminOrdersQuerySchema.parse({})).toEqual({ status: 'pending' })
+  })
+
+  it.each([
+    ['confirmed', { status: 'confirmed' }],
+    ['cancelled', { status: 'cancelled' }],
+  ])('accepts the %s pending-order decision', (_label, input) => {
+    expect(transitionOrderSchema.parse(input)).toEqual(input)
+  })
+
+  it.each(['packing', 'pending', 'returned', 'unknown'])(
+    'rejects unsupported direct transition: %s',
+    (status) => {
+      expect(transitionOrderSchema.safeParse({ status }).success).toBe(false)
+    }
+  )
 })

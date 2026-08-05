@@ -62,6 +62,20 @@ const order: OrderDetail = {
     },
   ],
 }
+const confirmedOrder: OrderDetail = {
+  ...order,
+  status: 'confirmed',
+  events: [
+    ...order.events,
+    {
+      id: '2',
+      type: 'order_confirmed',
+      title: 'Rental request confirmed',
+      description: '',
+      createdAt: '2026-08-05T05:10:00.000Z',
+    },
+  ],
+}
 
 function createAuthRepository(user: AuthUser | null): AuthRepository {
   return {
@@ -76,14 +90,16 @@ function createOrdersRepository(overrides: Partial<OrdersRepository> = {}): Orde
   return {
     createOrder: vi.fn().mockResolvedValue(order),
     listCustomerOrders: vi.fn().mockResolvedValue([order]),
+    listAdminOrders: vi.fn().mockResolvedValue([order]),
     getOrderById: vi.fn().mockResolvedValue(order),
+    transitionPendingOrder: vi.fn().mockResolvedValue(confirmedOrder),
     ...overrides,
   }
 }
 
-function jsonRequest(body: unknown) {
+function jsonRequest(body: unknown, method = 'POST') {
   return {
-    method: 'POST',
+    method,
     headers: {
       'Content-Type': 'application/json',
       Cookie: 'tonebox_session=test-token',
@@ -253,6 +269,136 @@ describe('customer order routes', () => {
     const res = await app.request('/orders/999', {
       headers: { Cookie: 'tonebox_session=test-token' },
     })
+
+    expect(res.status).toBe(404)
+    await expect(res.json()).resolves.toMatchObject({
+      error: { code: 'ORDER_NOT_FOUND' },
+    })
+  })
+})
+
+describe('admin order routes', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('lists the pending queue for an authenticated admin', async () => {
+    const repository = createOrdersRepository()
+    const app = createApp({
+      authRepository: createAuthRepository(admin),
+      ordersRepository: repository,
+      now: () => now,
+    })
+
+    const res = await app.request('/admin/orders', {
+      headers: { Cookie: 'tonebox_session=test-token' },
+    })
+
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toEqual({ data: [order] })
+    expect(repository.listAdminOrders).toHaveBeenCalledWith('pending')
+  })
+
+  it('prevents customers from reading or changing the admin queue', async () => {
+    const repository = createOrdersRepository()
+    const app = createApp({
+      authRepository: createAuthRepository(customer),
+      ordersRepository: repository,
+      now: () => now,
+    })
+
+    const listRes = await app.request('/admin/orders', {
+      headers: { Cookie: 'tonebox_session=test-token' },
+    })
+    const transitionRes = await app.request(
+      '/admin/orders/10/status',
+      jsonRequest({ status: 'confirmed' }, 'PATCH')
+    )
+
+    expect(listRes.status).toBe(403)
+    expect(transitionRes.status).toBe(403)
+    expect(repository.listAdminOrders).not.toHaveBeenCalled()
+    expect(repository.transitionPendingOrder).not.toHaveBeenCalled()
+  })
+
+  it('confirms a pending order through the repository transaction', async () => {
+    const repository = createOrdersRepository()
+    const app = createApp({
+      authRepository: createAuthRepository(admin),
+      ordersRepository: repository,
+      now: () => now,
+    })
+
+    const res = await app.request(
+      '/admin/orders/10/status',
+      jsonRequest({ status: 'confirmed' }, 'PATCH')
+    )
+
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toEqual({ data: confirmedOrder })
+    expect(repository.transitionPendingOrder).toHaveBeenCalledWith(
+      '10',
+      'confirmed',
+      admin.id
+    )
+  })
+
+  it('rejects unsupported direct status changes before the repository', async () => {
+    const repository = createOrdersRepository()
+    const app = createApp({
+      authRepository: createAuthRepository(admin),
+      ordersRepository: repository,
+      now: () => now,
+    })
+
+    const res = await app.request(
+      '/admin/orders/10/status',
+      jsonRequest({ status: 'shipped' }, 'PATCH')
+    )
+
+    expect(res.status).toBe(400)
+    await expect(res.json()).resolves.toMatchObject({
+      error: { code: 'INVALID_ORDER_TRANSITION' },
+    })
+    expect(repository.transitionPendingOrder).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['INSUFFICIENT_AVAILABILITY', 'No inventory remains for this period'],
+    ['INVALID_ORDER_TRANSITION', 'Only pending orders can be decided'],
+  ] as const)('maps %s decisions to a stable conflict response', async (code, message) => {
+    const repository = createOrdersRepository({
+      transitionPendingOrder: vi
+        .fn()
+        .mockRejectedValue(new OrderDomainError(code, message)),
+    })
+    const app = createApp({
+      authRepository: createAuthRepository(admin),
+      ordersRepository: repository,
+      now: () => now,
+    })
+
+    const res = await app.request(
+      '/admin/orders/10/status',
+      jsonRequest({ status: 'confirmed' }, 'PATCH')
+    )
+
+    expect(res.status).toBe(409)
+    await expect(res.json()).resolves.toMatchObject({ error: { code, message } })
+  })
+
+  it('returns not found when the pending order does not exist', async () => {
+    const repository = createOrdersRepository({
+      transitionPendingOrder: vi.fn().mockResolvedValue(null),
+    })
+    const app = createApp({
+      authRepository: createAuthRepository(admin),
+      ordersRepository: repository,
+      now: () => now,
+    })
+
+    const res = await app.request(
+      '/admin/orders/999/status',
+      jsonRequest({ status: 'cancelled' }, 'PATCH')
+    )
 
     expect(res.status).toBe(404)
     await expect(res.json()).resolves.toMatchObject({

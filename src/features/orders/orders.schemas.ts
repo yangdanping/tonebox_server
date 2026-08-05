@@ -31,3 +31,21 @@ export const createOrderSchema = z.object({
 export const orderIdParamSchema = z.object({
   id: postgresBigintIdSchema,
 })
+
+export const adminOrdersQuerySchema = z.object({
+  status: z
+    .enum([
+      'pending',
+      'confirmed',
+      'packing',
+      'shipped',
+      'delivered',
+      'returned',
+      'cancelled',
+    ])
+    .default('pending'),
+})
+
+export const transitionOrderSchema = z.object({
+  status: z.enum(['confirmed', 'cancelled']),
+})
