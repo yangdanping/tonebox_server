@@ -1,6 +1,6 @@
 # ToneBox Server
 
-ToneBox Server 是效果器租赁原型的 Hono + PostgreSQL 后端。它提供公开目录、数据库 session、customer 订单和 admin 库存确认接口，并把身份、金额和库存并发规则保留在服务端边界。
+ToneBox Server 是效果器租赁原型的 Hono + PostgreSQL 后端。它提供公开目录、数据库 session、customer 订单和 admin 履约接口，并把身份、金额、状态机和库存并发规则保留在服务端边界。
 
 跨前后端的当前状态、架构、决策和 Agent 案例位于同级前端仓库 [`tonebox/docs`](../tonebox/docs/project-status.md)，下一会话从唯一的 [`tonebox/HANDOFF.md`](../tonebox/HANDOFF.md) 继续。本文只维护后端独立启动和开发所需的信息。
 
@@ -94,8 +94,8 @@ Seed 只允许 `NODE_ENV=development`，要求 `SEED_USER_PASSWORD` 至少 12 �
 
 | Method | Path | 说明 |
 | --- | --- | --- |
-| GET | `/admin/orders?status=pending` | 按状态查看运营队列 |
-| PATCH | `/admin/orders/:id/status` | 只接受 `confirmed` 或 `cancelled` |
+| GET | `/admin/orders?status=:status` | 按七种订单状态查看运营队列 |
+| PATCH | `/admin/orders/:id/status` | 接受 `confirmed`、`cancelled`、`packing`、`shipped`、`delivered` 或 `returned` 目标 |
 
 业务成功响应使用：
 
@@ -119,6 +119,22 @@ Seed 只允许 `NODE_ENV=development`，要求 `SEED_USER_PASSWORD` 至少 12 �
 
 PostgreSQL `bigint` ID 在 JSON 和 TypeScript 边界使用字符串。
 
+### 履约状态转换
+
+服务端只允许以下单向状态边：
+
+```text
+pending ──> confirmed ──> packing ──> shipped ──> delivered ──> returned
+   └──────> cancelled
+```
+
+- `returned` 和 `cancelled` 是终态；不允许跨级、回退或重复转换；
+- 不支持的 body 目标值返回 `400 INVALID_ORDER_TRANSITION`；
+- 目标值受支持但不适用于数据库当前状态时返回 `409 INVALID_ORDER_TRANSITION`；
+- 库存不足时 `pending -> confirmed` 返回 `409 INSUFFICIENT_AVAILABILITY`；
+- 每次成功转换在同一事务中更新状态并写入带 admin actor 的事件；
+- 只有 `pending -> confirmed` 同时锁定订单与 pedal 并检查重叠库存，后续转换只锁定订单。
+
 ## Session 与安全边界
 
 - 密码使用 bcrypt 验证；
@@ -127,7 +143,7 @@ PostgreSQL `bigint` ID 在 JSON 和 TypeScript 边界使用字符串。
 - 数据库只保存 token 的 SHA-256 hash 和过期时间；
 - `requireUser` 与 `requireRole` 在 Hono middleware 中执行身份和角色检查；
 - customer 订单按 `user_id` 限定，越权详情与不存在详情都返回 404；
-- admin 确认在 PostgreSQL 事务中锁定订单和 pedal，按日期重叠重新检查库存。
+- admin 状态转换由服务端状态机裁定并在 PostgreSQL 事务中写入事件；确认步骤额外锁定 pedal，按日期重叠重新检查库存。
 
 当前原型尚未完成支付、CSRF 专项评估、限流、审计日志和生产部署。不要因为开发 session 已可用就视为生产安全审查完成。
 
