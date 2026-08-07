@@ -184,8 +184,8 @@ describeIntegration('PostgreSQL customer orders repository', () => {
     ])
 
     const decisions = await Promise.allSettled([
-      repository.transitionPendingOrder(first.id, 'confirmed', adminId),
-      repository.transitionPendingOrder(second.id, 'confirmed', adminId),
+      repository.transitionOrderStatus(first.id, 'confirmed', adminId),
+      repository.transitionOrderStatus(second.id, 'confirmed', adminId),
     ])
 
     expect(decisions.filter((decision) => decision.status === 'fulfilled')).toHaveLength(1)
@@ -222,7 +222,7 @@ describeIntegration('PostgreSQL customer orders repository', () => {
     )
     expect(pending).toBeDefined()
 
-    const cancelled = await repository.transitionPendingOrder(
+    const cancelled = await repository.transitionOrderStatus(
       pending?.id ?? '',
       'cancelled',
       adminId
@@ -233,5 +233,102 @@ describeIntegration('PostgreSQL customer orders repository', () => {
         expect.objectContaining({ type: 'order_cancelled' }),
       ]),
     })
+  })
+
+  it('advances a real order through the complete fulfillment lifecycle', async () => {
+    const created = await repository.createOrder(
+      customerId,
+      {
+        pedalId: availabilityPedalId,
+        rentalStartDate: '2099-04-10',
+        rentalEndDate: '2099-04-12',
+        shippingName: 'Lifecycle Customer',
+        shippingPhone: `${availabilityPhonePrefix}-lifecycle`,
+        shippingAddress: 'Shanghai lifecycle integration address',
+      },
+      '2026-08-07'
+    )
+    const targets = [
+      'confirmed',
+      'packing',
+      'shipped',
+      'delivered',
+      'returned',
+    ] as const
+    let current = created
+
+    for (const target of targets) {
+      const transitioned = await repository.transitionOrderStatus(
+        current.id,
+        target,
+        adminId
+      )
+
+      expect(transitioned).not.toBeNull()
+      current = transitioned ?? current
+      expect(current.status).toBe(target)
+    }
+
+    expect(current.events.map((event) => event.type)).toEqual([
+      'order_created',
+      'order_confirmed',
+      'order_packing',
+      'order_shipped',
+      'order_delivered',
+      'order_returned',
+    ])
+
+    const eventActors = await pool.query<{
+      created_by_user_id: string
+      event_type: string
+    }>(
+      `select created_by_user_id::text, event_type
+       from order_events
+       where order_id = $1
+         and event_type <> 'order_created'
+       order by id`,
+      [created.id]
+    )
+    expect(eventActors.rows).toHaveLength(5)
+    expect(
+      eventActors.rows.every((event) => event.created_by_user_id === adminId)
+    ).toBe(true)
+  })
+
+  it('rolls back a skipped transition without adding an event', async () => {
+    const created = await repository.createOrder(
+      customerId,
+      {
+        pedalId: availabilityPedalId,
+        rentalStartDate: '2099-05-10',
+        rentalEndDate: '2099-05-12',
+        shippingName: 'Invalid Lifecycle Customer',
+        shippingPhone: `${availabilityPhonePrefix}-invalid-lifecycle`,
+        shippingAddress: 'Shanghai invalid lifecycle integration address',
+      },
+      '2026-08-07'
+    )
+
+    await expect(
+      repository.transitionOrderStatus(created.id, 'shipped', adminId)
+    ).rejects.toEqual(
+      new OrderDomainError(
+        'INVALID_ORDER_TRANSITION',
+        'Cannot transition order from pending to shipped'
+      )
+    )
+
+    const stored = await pool.query<{
+      event_count: string
+      status: string
+    }>(
+      `select
+         o.status,
+         (select count(*) from order_events where order_id = o.id)::text as event_count
+       from orders o
+       where o.id = $1`,
+      [created.id]
+    )
+    expect(stored.rows[0]).toEqual({ status: 'pending', event_count: '1' })
   })
 })

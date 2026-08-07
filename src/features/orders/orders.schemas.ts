@@ -47,5 +47,12 @@ export const adminOrdersQuerySchema = z.object({
 })
 
 export const transitionOrderSchema = z.object({
-  status: z.enum(['confirmed', 'cancelled']),
+  status: z.enum([
+    'confirmed',
+    'cancelled',
+    'packing',
+    'shipped',
+    'delivered',
+    'returned',
+  ]),
 })

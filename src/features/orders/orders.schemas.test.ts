@@ -58,11 +58,15 @@ describe('admin order schemas', () => {
   it.each([
     ['confirmed', { status: 'confirmed' }],
     ['cancelled', { status: 'cancelled' }],
-  ])('accepts the %s pending-order decision', (_label, input) => {
+    ['packing', { status: 'packing' }],
+    ['shipped', { status: 'shipped' }],
+    ['delivered', { status: 'delivered' }],
+    ['returned', { status: 'returned' }],
+  ])('accepts the %s admin transition target', (_label, input) => {
     expect(transitionOrderSchema.parse(input)).toEqual(input)
   })
 
-  it.each(['packing', 'pending', 'returned', 'unknown'])(
+  it.each(['pending', 'unknown'])(
     'rejects unsupported direct transition: %s',
     (status) => {
       expect(transitionOrderSchema.safeParse({ status }).success).toBe(false)

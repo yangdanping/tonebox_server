@@ -59,7 +59,7 @@ const validateTransitionOrder = zValidator(
       return c.json(
         ApiResponse.error(
           'INVALID_ORDER_TRANSITION',
-          'Order status must be confirmed or cancelled',
+          'Order status is not a supported transition target',
           { field: 'status' }
         ),
         400
@@ -153,7 +153,7 @@ export function createOrdersRoutes({
       validateTransitionOrder,
       async (c) => {
         try {
-          const order = await ordersRepository.transitionPendingOrder(
+          const order = await ordersRepository.transitionOrderStatus(
             c.req.valid('param').id,
             c.req.valid('json').status,
             c.get('authUser').id

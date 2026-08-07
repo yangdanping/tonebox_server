@@ -4,21 +4,22 @@ import { pool } from '../../db/pool.js'
 import { calculateOrderAmounts, validateRentalPeriod } from './orders.calculations.js'
 import { OrderDomainError } from './orders.errors.js'
 import type {
+  AdminOrderTransition,
   CreateOrderInput,
   OrderDetail,
   OrderEvent,
   OrderStatus,
-  TransitionOrderStatus,
 } from './orders.types.js'
+import { getOrderTransition } from './orders.workflow.js'
 
 export interface OrdersRepository {
   createOrder(userId: string, input: CreateOrderInput, today: string): Promise<OrderDetail>
   listCustomerOrders(userId: string): Promise<OrderDetail[]>
   listAdminOrders(status: OrderStatus): Promise<OrderDetail[]>
   getOrderById(orderId: string, customerUserId?: string): Promise<OrderDetail | null>
-  transitionPendingOrder(
+  transitionOrderStatus(
     orderId: string,
-    status: TransitionOrderStatus,
+    status: AdminOrderTransition,
     adminUserId: string
   ): Promise<OrderDetail | null>
 }
@@ -58,7 +59,7 @@ type OrderRow = {
   events: OrderEvent[]
 }
 
-type PendingOrderRow = {
+type TransitionOrderRow = {
   status: OrderStatus
   pedal_id: string
   rental_start_date: string
@@ -291,12 +292,12 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
       return orders[0] ?? null
     },
 
-    async transitionPendingOrder(orderId, status, adminUserId) {
+    async transitionOrderStatus(orderId, status, adminUserId) {
       const client = await database.connect()
 
       try {
         await client.query('begin')
-        const pendingResult = await client.query<PendingOrderRow>(
+        const orderResult = await client.query<TransitionOrderRow>(
           `select
              o.status,
              oi.pedal_id::text as pedal_id,
@@ -309,21 +310,16 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
            for update of o`,
           [orderId]
         )
-        const pendingOrder = pendingResult.rows[0]
+        const order = orderResult.rows[0]
 
-        if (!pendingOrder) {
+        if (!order) {
           await client.query('rollback')
           return null
         }
 
-        if (pendingOrder.status !== 'pending') {
-          throw new OrderDomainError(
-            'INVALID_ORDER_TRANSITION',
-            'Only pending orders can be confirmed or cancelled'
-          )
-        }
+        const transition = getOrderTransition(order.status, status)
 
-        if (status === 'confirmed') {
+        if (order.status === 'pending' && status === 'confirmed') {
           const pedalResult = await client.query<{
             is_active: boolean
             stock_count: string
@@ -332,7 +328,7 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
              from pedals
              where id = $1
              for update`,
-            [pendingOrder.pedal_id]
+            [order.pedal_id]
           )
           const pedal = pedalResult.rows[0]
 
@@ -356,17 +352,17 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
                  '[]'
                ) && daterange($4::date, $5::date, '[]')`,
             [
-              pendingOrder.pedal_id,
+              order.pedal_id,
               orderId,
               ['confirmed', 'packing', 'shipped', 'delivered'],
-              pendingOrder.rental_start_date,
-              pendingOrder.rental_end_date,
+              order.rental_start_date,
+              order.rental_end_date,
             ]
           )
           const reservedQuantity = BigInt(
             reservedResult.rows[0]?.reserved_quantity ?? '0'
           )
-          const requestedQuantity = BigInt(pendingOrder.quantity)
+          const requestedQuantity = BigInt(order.quantity)
 
           if (reservedQuantity + requestedQuantity > BigInt(pedal.stock_count)) {
             throw new OrderDomainError(
@@ -375,17 +371,6 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
             )
           }
         }
-
-        const event =
-          status === 'confirmed'
-            ? {
-                type: 'order_confirmed',
-                title: 'Rental request confirmed',
-              }
-            : {
-                type: 'order_cancelled',
-                title: 'Rental request cancelled',
-              }
 
         await client.query(
           `update orders
@@ -397,7 +382,12 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
           `insert into order_events (
              order_id, event_type, title, description, created_by_user_id
            ) values ($1, $2, $3, '', $4)`,
-          [orderId, event.type, event.title, adminUserId]
+          [
+            orderId,
+            transition.eventType,
+            transition.eventTitle,
+            adminUserId,
+          ]
         )
         const transitioned = await queryOrders(client, 'o.id = $1', [orderId])
 

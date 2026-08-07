@@ -76,6 +76,20 @@ const confirmedOrder: OrderDetail = {
     },
   ],
 }
+const packingOrder: OrderDetail = {
+  ...confirmedOrder,
+  status: 'packing',
+  events: [
+    ...confirmedOrder.events,
+    {
+      id: '3',
+      type: 'order_packing',
+      title: 'Order is being packed',
+      description: '',
+      createdAt: '2026-08-05T05:20:00.000Z',
+    },
+  ],
+}
 
 function createAuthRepository(user: AuthUser | null): AuthRepository {
   return {
@@ -92,7 +106,7 @@ function createOrdersRepository(overrides: Partial<OrdersRepository> = {}): Orde
     listCustomerOrders: vi.fn().mockResolvedValue([order]),
     listAdminOrders: vi.fn().mockResolvedValue([order]),
     getOrderById: vi.fn().mockResolvedValue(order),
-    transitionPendingOrder: vi.fn().mockResolvedValue(confirmedOrder),
+    transitionOrderStatus: vi.fn().mockResolvedValue(confirmedOrder),
     ...overrides,
   }
 }
@@ -316,7 +330,7 @@ describe('admin order routes', () => {
     expect(listRes.status).toBe(403)
     expect(transitionRes.status).toBe(403)
     expect(repository.listAdminOrders).not.toHaveBeenCalled()
-    expect(repository.transitionPendingOrder).not.toHaveBeenCalled()
+    expect(repository.transitionOrderStatus).not.toHaveBeenCalled()
   })
 
   it('confirms a pending order through the repository transaction', async () => {
@@ -334,14 +348,38 @@ describe('admin order routes', () => {
 
     expect(res.status).toBe(200)
     await expect(res.json()).resolves.toEqual({ data: confirmedOrder })
-    expect(repository.transitionPendingOrder).toHaveBeenCalledWith(
+    expect(repository.transitionOrderStatus).toHaveBeenCalledWith(
       '10',
       'confirmed',
       admin.id
     )
   })
 
-  it('rejects unsupported direct status changes before the repository', async () => {
+  it('advances a fulfillment target through the repository transaction', async () => {
+    const repository = createOrdersRepository({
+      transitionOrderStatus: vi.fn().mockResolvedValue(packingOrder),
+    })
+    const app = createApp({
+      authRepository: createAuthRepository(admin),
+      ordersRepository: repository,
+      now: () => now,
+    })
+
+    const res = await app.request(
+      '/admin/orders/10/status',
+      jsonRequest({ status: 'packing' }, 'PATCH')
+    )
+
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toEqual({ data: packingOrder })
+    expect(repository.transitionOrderStatus).toHaveBeenCalledWith(
+      '10',
+      'packing',
+      admin.id
+    )
+  })
+
+  it('rejects pending as a transition target before the repository', async () => {
     const repository = createOrdersRepository()
     const app = createApp({
       authRepository: createAuthRepository(admin),
@@ -351,14 +389,14 @@ describe('admin order routes', () => {
 
     const res = await app.request(
       '/admin/orders/10/status',
-      jsonRequest({ status: 'shipped' }, 'PATCH')
+      jsonRequest({ status: 'pending' }, 'PATCH')
     )
 
     expect(res.status).toBe(400)
     await expect(res.json()).resolves.toMatchObject({
       error: { code: 'INVALID_ORDER_TRANSITION' },
     })
-    expect(repository.transitionPendingOrder).not.toHaveBeenCalled()
+    expect(repository.transitionOrderStatus).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -366,7 +404,7 @@ describe('admin order routes', () => {
     ['INVALID_ORDER_TRANSITION', 'Only pending orders can be decided'],
   ] as const)('maps %s decisions to a stable conflict response', async (code, message) => {
     const repository = createOrdersRepository({
-      transitionPendingOrder: vi
+      transitionOrderStatus: vi
         .fn()
         .mockRejectedValue(new OrderDomainError(code, message)),
     })
@@ -385,9 +423,36 @@ describe('admin order routes', () => {
     await expect(res.json()).resolves.toMatchObject({ error: { code, message } })
   })
 
-  it('returns not found when the pending order does not exist', async () => {
+  it('does not disguise unexpected transition failures as domain conflicts', async () => {
     const repository = createOrdersRepository({
-      transitionPendingOrder: vi.fn().mockResolvedValue(null),
+      transitionOrderStatus: vi
+        .fn()
+        .mockRejectedValue(new Error('database offline')),
+    })
+    const app = createApp({
+      authRepository: createAuthRepository(admin),
+      ordersRepository: repository,
+      now: () => now,
+    })
+    const consoleError = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined)
+
+    const res = await app.request(
+      '/admin/orders/10/status',
+      jsonRequest({ status: 'packing' }, 'PATCH')
+    )
+
+    expect(res.status).toBe(500)
+    await expect(res.json()).resolves.toMatchObject({
+      error: { code: 'INTERNAL_ERROR' },
+    })
+    consoleError.mockRestore()
+  })
+
+  it('returns not found when the order does not exist', async () => {
+    const repository = createOrdersRepository({
+      transitionOrderStatus: vi.fn().mockResolvedValue(null),
     })
     const app = createApp({
       authRepository: createAuthRepository(admin),

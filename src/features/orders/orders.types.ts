@@ -15,12 +15,6 @@ export type OrderStatus =
 
 export type AdminOrderTransition = Exclude<OrderStatus, 'pending'>
 
-// Removed once the repository adopts the general lifecycle method.
-export type TransitionOrderStatus = Extract<
-  AdminOrderTransition,
-  'confirmed' | 'cancelled'
->
-
 export type OrderEvent = {
   id: string
   type: string
