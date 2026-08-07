@@ -1,12 +1,8 @@
 import type { z } from 'zod'
 
-import type {
-  createOrderSchema,
-  transitionOrderSchema,
-} from './orders.schemas.js'
+import type { createOrderSchema } from './orders.schemas.js'
 
 export type CreateOrderInput = z.infer<typeof createOrderSchema>
-export type TransitionOrderStatus = z.infer<typeof transitionOrderSchema>['status']
 
 export type OrderStatus =
   | 'pending'
@@ -16,6 +12,14 @@ export type OrderStatus =
   | 'delivered'
   | 'returned'
   | 'cancelled'
+
+export type AdminOrderTransition = Exclude<OrderStatus, 'pending'>
+
+// Removed once the repository adopts the general lifecycle method.
+export type TransitionOrderStatus = Extract<
+  AdminOrderTransition,
+  'confirmed' | 'cancelled'
+>
 
 export type OrderEvent = {
   id: string
