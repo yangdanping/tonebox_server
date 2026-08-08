@@ -1,6 +1,6 @@
 # ToneBox Server
 
-ToneBox Server 是效果器租赁原型的 Hono + PostgreSQL 后端。它提供公开目录、数据库 session、customer 订单和 admin 履约接口，并把身份、金额、状态机和库存并发规则保留在服务端边界。
+ToneBox Server 是效果器租赁原型的 Hono + PostgreSQL 后端。它提供公开目录、数据库 session、customer 订单和 admin 履约接口，并把身份、金额、状态机、实际单件分配和库存并发规则保留在服务端边界。
 
 跨前后端的当前状态、架构、决策和 Agent 案例位于同级前端仓库 [`tonebox/docs`](../tonebox/docs/project-status.md)，下一会话从唯一的 [`tonebox/HANDOFF.md`](../tonebox/HANDOFF.md) 继续。本文只维护后端独立启动和开发所需的信息。
 
@@ -48,7 +48,7 @@ curl http://127.0.0.1:3001/health
 pnpm db:seed
 ```
 
-Seed 只允许 `NODE_ENV=development`，要求 `SEED_USER_PASSWORD` 至少 12 个字符。重复运行会同步种子用户的角色和 profile，但不会覆盖已有密码哈希。
+Seed 只允许 `NODE_ENV=development`，要求 `SEED_USER_PASSWORD` 至少 12 个字符。重复运行会同步种子用户的角色和 profile，但不会覆盖已有密码哈希。目录 seed 会用确定性 asset tag 幂等补齐单件；它不会重新激活维护/退役单件，也不会删除额外库存。
 
 ## 数据库迁移
 
@@ -58,44 +58,48 @@ Seed 只允许 `NODE_ENV=development`，要求 `SEED_USER_PASSWORD` 至少 12 �
 001_initial.sql
 002_drop_unused_catalog_search_index.sql
 003_authentic_product_media.sql
+004_unit_inventory_and_allocations.sql
+005_remove_legacy_stock_count.sql
 ```
 
 迁移是前向执行的。不要修改已经应用的 SQL 文件；需要变更 schema 时新增下一编号迁移。
+
+004 在存在 `confirmed`、`packing`、`shipped`、`delivered` 订单时会拒绝执行，因为旧数据无法安全推断实际单件。无活跃订单时，它按旧数量回填单件并安装短期 `stock_count` 兼容触发器；新后端接管后由 005 删除触发器和旧字段。两者是同一发布的分阶段切换，不是长期双写方案。
 
 ## API
 
 ### 公开接口
 
-| Method | Path | 说明 |
-| --- | --- | --- |
-| GET | `/health` | 服务健康状态 |
-| GET | `/pedals` | 目录；支持 `type`、`toneTag`、`q`、`availableOnly` |
-| GET | `/pedals/:id` | active 商品详情，允许库存为 0 |
-| GET | `/pedal-types` | 效果器类型 |
-| GET | `/tone-tags` | 音色标签 |
-| POST | `/auth/login` | 用户名和密码登录 |
+| Method | Path           | 说明                                               |
+| ------ | -------------- | -------------------------------------------------- |
+| GET    | `/health`      | 服务健康状态                                       |
+| GET    | `/pedals`      | 目录；支持 `type`、`toneTag`、`q`、`availableOnly` |
+| GET    | `/pedals/:id`  | active 商品详情，允许库存为 0                      |
+| GET    | `/pedal-types` | 效果器类型                                         |
+| GET    | `/tone-tags`   | 音色标签                                           |
+| POST   | `/auth/login`  | 用户名和密码登录                                   |
 
 ### Session 接口
 
-| Method | Path | 说明 |
-| --- | --- | --- |
-| GET | `/auth/me` | 返回当前安全用户 |
-| POST | `/auth/logout` | 删除当前 session，保持幂等 |
+| Method | Path           | 说明                       |
+| ------ | -------------- | -------------------------- |
+| GET    | `/auth/me`     | 返回当前安全用户           |
+| POST   | `/auth/logout` | 删除当前 session，保持幂等 |
 
 ### Customer 接口
 
-| Method | Path | 说明 |
-| --- | --- | --- |
-| POST | `/orders` | 创建单型号、数量 1 的 `pending` 申请 |
-| GET | `/orders` | 当前 customer 的订单 |
-| GET | `/orders/:id` | owner customer 的订单详情；admin 也可查看 |
+| Method | Path          | 说明                                                  |
+| ------ | ------------- | ----------------------------------------------------- |
+| POST   | `/orders`     | 创建单型号、数量 1 的 `pending` 申请                  |
+| GET    | `/orders`     | 当前 customer 的订单                                  |
+| GET    | `/orders/:id` | owner customer 的订单详情；admin 可查看并获得分配单件 |
 
 ### Admin 接口
 
-| Method | Path | 说明 |
-| --- | --- | --- |
-| GET | `/admin/orders?status=:status` | 按七种订单状态查看运营队列 |
-| PATCH | `/admin/orders/:id/status` | 接受 `confirmed`、`cancelled`、`packing`、`shipped`、`delivered` 或 `returned` 目标 |
+| Method | Path                           | 说明                                                                                |
+| ------ | ------------------------------ | ----------------------------------------------------------------------------------- |
+| GET    | `/admin/orders?status=:status` | 按七种订单状态查看运营队列                                                          |
+| PATCH  | `/admin/orders/:id/status`     | 接受 `confirmed`、`cancelled`、`packing`、`shipped`、`delivered` 或 `returned` 目标 |
 
 业务成功响应使用：
 
@@ -133,7 +137,17 @@ pending ──> confirmed ──> packing ──> shipped ──> delivered ─�
 - 目标值受支持但不适用于数据库当前状态时返回 `409 INVALID_ORDER_TRANSITION`；
 - 库存不足时 `pending -> confirmed` 返回 `409 INSUFFICIENT_AVAILABILITY`；
 - 每次成功转换在同一事务中更新状态并写入带 admin actor 的事件；
-- 只有 `pending -> confirmed` 同时锁定订单与 pedal 并检查重叠库存，后续转换只锁定订单。
+- 只有 `pending -> confirmed` 按订单、pedal、候选单件的固定顺序加锁并检查重叠分配，后续转换只锁定订单。
+
+## 单件库存与分配
+
+- `pedal_units` 是库存数量的唯一权威；目录 `stockCount` 由 `status = 'available'` 的单件计数派生；
+- asset tag 必填并大小写不敏感唯一，厂家 serial number 可选并在存在时大小写不敏感唯一；
+- 单件状态只包含 `available`、`maintenance`、`retired`；后两者不会成为新分配候选；
+- `order_item_allocations` 独立记录订单项、单件、分配 admin 和时间，当前数量 1 由唯一 `order_item_id` 约束；
+- 候选按单件 ID 排序，排除与 `confirmed`、`packing`、`shipped`、`delivered` 订单存在闭区间日期重叠的 allocation；
+- `returned` 保留历史 allocation，但不阻止未来非重叠或归还后的订单复用该单件；
+- customer 查询不 join、不选择、不返回 allocation、asset tag 或 serial number；admin 队列和详情返回 `allocatedUnit`。
 
 ## Session 与安全边界
 
@@ -143,7 +157,7 @@ pending ──> confirmed ──> packing ──> shipped ──> delivered ─�
 - 数据库只保存 token 的 SHA-256 hash 和过期时间；
 - `requireUser` 与 `requireRole` 在 Hono middleware 中执行身份和角色检查；
 - customer 订单按 `user_id` 限定，越权详情与不存在详情都返回 404；
-- admin 状态转换由服务端状态机裁定并在 PostgreSQL 事务中写入事件；确认步骤额外锁定 pedal，按日期重叠重新检查库存。
+- admin 状态转换由服务端状态机裁定并在 PostgreSQL 事务中写入事件；确认步骤额外锁定 pedal 与候选单件，按日期重叠重新检查分配。
 
 当前原型尚未完成支付、CSRF 专项评估、限流、审计日志和生产部署。不要因为开发 session 已可用就视为生产安全审查完成。
 
