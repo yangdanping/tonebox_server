@@ -65,6 +65,10 @@ const order: OrderDetail = {
 const confirmedOrder: OrderDetail = {
   ...order,
   status: 'confirmed',
+  allocatedUnit: {
+    assetTag: 'TB-P000001-U001',
+    serialNumber: 'DM-2026-001',
+  },
   events: [
     ...order.events,
     {
@@ -247,14 +251,19 @@ describe('customer order routes', () => {
     })
 
     expect(res.status).toBe(200)
-    await expect(res.json()).resolves.toEqual({ data: [order] })
+    const body = await res.json()
+
+    expect(body).toEqual({ data: [order] })
+    expect(JSON.stringify(body)).not.toMatch(
+      /allocatedUnit|assetTag|serialNumber|pedalUnitId/
+    )
     expect(repository.listCustomerOrders).toHaveBeenCalledWith(customer.id)
   })
 
   it.each([
-    [customer, customer.id],
-    [admin, undefined],
-  ])('loads an order with the correct ownership scope for $role', async (user, customerUserId) => {
+    [customer, { kind: 'customer', userId: customer.id }],
+    [admin, { kind: 'admin' }],
+  ] as const)('loads an order with the correct ownership scope for $role', async (user, scope) => {
     const repository = createOrdersRepository()
     const app = createApp({
       authRepository: createAuthRepository(user),
@@ -267,7 +276,7 @@ describe('customer order routes', () => {
     })
 
     expect(res.status).toBe(200)
-    expect(repository.getOrderById).toHaveBeenCalledWith('10', customerUserId)
+    expect(repository.getOrderById).toHaveBeenCalledWith('10', scope)
   })
 
   it('hides missing and out-of-scope orders behind not found', async () => {
@@ -309,6 +318,49 @@ describe('admin order routes', () => {
     expect(res.status).toBe(200)
     await expect(res.json()).resolves.toEqual({ data: [order] })
     expect(repository.listAdminOrders).toHaveBeenCalledWith('pending')
+  })
+
+  it('returns physical unit details to an authenticated admin', async () => {
+    const repository = createOrdersRepository({
+      listAdminOrders: vi.fn().mockResolvedValue([confirmedOrder]),
+      getOrderById: vi.fn().mockResolvedValue(confirmedOrder),
+    })
+    const app = createApp({
+      authRepository: createAuthRepository(admin),
+      ordersRepository: repository,
+      now: () => now,
+    })
+
+    const listRes = await app.request('/admin/orders?status=confirmed', {
+      headers: { Cookie: 'tonebox_session=test-token' },
+    })
+    const detailRes = await app.request('/orders/10', {
+      headers: { Cookie: 'tonebox_session=test-token' },
+    })
+
+    expect(listRes.status).toBe(200)
+    await expect(listRes.json()).resolves.toMatchObject({
+      data: [
+        {
+          allocatedUnit: {
+            assetTag: 'TB-P000001-U001',
+            serialNumber: 'DM-2026-001',
+          },
+        },
+      ],
+    })
+    expect(detailRes.status).toBe(200)
+    await expect(detailRes.json()).resolves.toMatchObject({
+      data: {
+        allocatedUnit: {
+          assetTag: 'TB-P000001-U001',
+          serialNumber: 'DM-2026-001',
+        },
+      },
+    })
+    expect(repository.getOrderById).toHaveBeenCalledWith('10', {
+      kind: 'admin',
+    })
   })
 
   it('prevents customers from reading or changing the admin queue', async () => {

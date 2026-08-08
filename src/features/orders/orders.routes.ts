@@ -123,8 +123,14 @@ export function createOrdersRoutes({
     })
     .get('/orders/:id', authenticate, validateOrderId, async (c) => {
       const user = c.get('authUser')
-      const customerUserId = user.role === 'customer' ? user.id : undefined
-      const order = await ordersRepository.getOrderById(c.req.valid('param').id, customerUserId)
+      const scope =
+        user.role === 'customer'
+          ? ({ kind: 'customer', userId: user.id } as const)
+          : ({ kind: 'admin' } as const)
+      const order = await ordersRepository.getOrderById(
+        c.req.valid('param').id,
+        scope
+      )
 
       if (!order) {
         return c.json(ApiResponse.error('ORDER_NOT_FOUND', 'Order not found'), 404)

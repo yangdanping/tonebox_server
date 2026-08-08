@@ -5,7 +5,10 @@ import { calculateOrderAmounts, validateRentalPeriod } from './orders.calculatio
 import { OrderDomainError } from './orders.errors.js'
 import type {
   AdminOrderTransition,
+  AdminOrderDetail,
   CreateOrderInput,
+  CustomerOrderDetail,
+  OrderAccessScope,
   OrderDetail,
   OrderEvent,
   OrderStatus,
@@ -13,15 +16,22 @@ import type {
 import { getOrderTransition } from './orders.workflow.js'
 
 export interface OrdersRepository {
-  createOrder(userId: string, input: CreateOrderInput, today: string): Promise<OrderDetail>
-  listCustomerOrders(userId: string): Promise<OrderDetail[]>
-  listAdminOrders(status: OrderStatus): Promise<OrderDetail[]>
-  getOrderById(orderId: string, customerUserId?: string): Promise<OrderDetail | null>
+  createOrder(
+    userId: string,
+    input: CreateOrderInput,
+    today: string
+  ): Promise<CustomerOrderDetail>
+  listCustomerOrders(userId: string): Promise<CustomerOrderDetail[]>
+  listAdminOrders(status: OrderStatus): Promise<AdminOrderDetail[]>
+  getOrderById(
+    orderId: string,
+    scope: OrderAccessScope
+  ): Promise<OrderDetail | null>
   transitionOrderStatus(
     orderId: string,
     status: AdminOrderTransition,
     adminUserId: string
-  ): Promise<OrderDetail | null>
+  ): Promise<AdminOrderDetail | null>
 }
 
 type Queryable = Pick<PoolClient, 'query'>
@@ -56,15 +66,17 @@ type OrderRow = {
   daily_rate: string
   item_deposit_amount: string
   quantity: string
+  allocated_asset_tag: string | null
+  allocated_serial_number: string | null
   events: OrderEvent[]
 }
 
 type TransitionOrderRow = {
   status: OrderStatus
+  order_item_id: string
   pedal_id: string
   rental_start_date: string
   rental_end_date: string
-  quantity: string
 }
 
 function toSafeInteger(value: string, field: string) {
@@ -81,8 +93,8 @@ function toIsoTimestamp(value: Date | string) {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString()
 }
 
-function mapOrder(row: OrderRow): OrderDetail {
-  return {
+function mapOrder(row: OrderRow, includeAllocatedUnit: boolean): OrderDetail {
+  const order: CustomerOrderDetail = {
     id: String(row.id),
     userId: String(row.user_id),
     customerDisplayName: row.customer_display_name,
@@ -112,9 +124,33 @@ function mapOrder(row: OrderRow): OrderDetail {
       createdAt: toIsoTimestamp(event.createdAt),
     })),
   }
+
+  if (!includeAllocatedUnit) {
+    return order
+  }
+
+  return {
+    ...order,
+    allocatedUnit: row.allocated_asset_tag
+      ? {
+          assetTag: row.allocated_asset_tag,
+          serialNumber: row.allocated_serial_number,
+        }
+      : null,
+  }
 }
 
-function orderSelect(whereClause: string) {
+function orderSelect(whereClause: string, includeAllocatedUnit: boolean) {
+  const allocationSelect = includeAllocatedUnit
+    ? `pu.asset_tag as allocated_asset_tag,
+       pu.serial_number as allocated_serial_number`
+    : `null::text as allocated_asset_tag,
+       null::text as allocated_serial_number`
+  const allocationJoins = includeAllocatedUnit
+    ? `left join order_item_allocations oia on oia.order_item_id = oi.id
+       left join pedal_units pu on pu.id = oia.pedal_unit_id`
+    : ''
+
   return `
     select
       o.id::text as id,
@@ -138,6 +174,7 @@ function orderSelect(whereClause: string) {
       oi.daily_rate_snapshot::text as daily_rate,
       oi.deposit_snapshot::text as item_deposit_amount,
       oi.quantity::text as quantity,
+      ${allocationSelect},
       coalesce(
         (
           select jsonb_agg(
@@ -158,18 +195,42 @@ function orderSelect(whereClause: string) {
     join users u on u.id = o.user_id
     left join user_profiles up on up.user_id = u.id
     join order_items oi on oi.order_id = o.id
+    ${allocationJoins}
     where ${whereClause}
   `
 }
 
-async function queryOrders(database: Queryable, whereClause: string, values: unknown[]) {
+function queryOrders(
+  database: Queryable,
+  whereClause: string,
+  values: unknown[],
+  includeAllocatedUnit: true
+): Promise<AdminOrderDetail[]>
+function queryOrders(
+  database: Queryable,
+  whereClause: string,
+  values: unknown[],
+  includeAllocatedUnit: false
+): Promise<CustomerOrderDetail[]>
+function queryOrders(
+  database: Queryable,
+  whereClause: string,
+  values: unknown[],
+  includeAllocatedUnit: boolean
+): Promise<OrderDetail[]>
+async function queryOrders(
+  database: Queryable,
+  whereClause: string,
+  values: unknown[],
+  includeAllocatedUnit: boolean
+) {
   const result = await database.query<OrderRow>(
-    `${orderSelect(whereClause)}
+    `${orderSelect(whereClause, includeAllocatedUnit)}
      order by o.created_at desc, o.id desc`,
     values
   )
 
-  return result.rows.map(mapOrder)
+  return result.rows.map((row) => mapOrder(row, includeAllocatedUnit))
 }
 
 export function createPostgresOrdersRepository(database: Pool = pool): OrdersRepository {
@@ -194,7 +255,12 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
            from pedals
            where id = $1
              and is_active = true
-             and stock_count > 0
+             and exists (
+               select 1
+               from pedal_units
+               where pedal_id = pedals.id
+                 and status = 'available'
+             )
            limit 1`,
           [input.pedalId]
         )
@@ -254,7 +320,7 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
            ) values ($1, 'order_created', 'Rental request submitted', '', $2)`,
           [orderId, userId]
         )
-        const created = await queryOrders(client, 'o.id = $1', [orderId])
+        const created = await queryOrders(client, 'o.id = $1', [orderId], false)
 
         if (!created[0]) {
           throw new Error('Created order could not be loaded')
@@ -271,23 +337,28 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
     },
 
     listCustomerOrders(userId) {
-      return queryOrders(database, 'o.user_id = $1', [userId])
+      return queryOrders(database, 'o.user_id = $1', [userId], false)
     },
 
     listAdminOrders(status) {
-      return queryOrders(database, 'o.status = $1', [status])
+      return queryOrders(database, 'o.status = $1', [status], true)
     },
 
-    async getOrderById(orderId, customerUserId) {
+    async getOrderById(orderId, scope) {
       const values: unknown[] = [orderId]
       let whereClause = 'o.id = $1'
 
-      if (customerUserId !== undefined) {
-        values.push(customerUserId)
+      if (scope.kind === 'customer') {
+        values.push(scope.userId)
         whereClause += ' and o.user_id = $2'
       }
 
-      const orders = await queryOrders(database, whereClause, values)
+      const orders = await queryOrders(
+        database,
+        whereClause,
+        values,
+        scope.kind === 'admin'
+      )
 
       return orders[0] ?? null
     },
@@ -300,10 +371,10 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
         const orderResult = await client.query<TransitionOrderRow>(
           `select
              o.status,
+             oi.id::text as order_item_id,
              oi.pedal_id::text as pedal_id,
              to_char(o.rental_start_date, 'YYYY-MM-DD') as rental_start_date,
-             to_char(o.rental_end_date, 'YYYY-MM-DD') as rental_end_date,
-             oi.quantity::text as quantity
+             to_char(o.rental_end_date, 'YYYY-MM-DD') as rental_end_date
            from orders o
            join order_items oi on oi.order_id = o.id
            where o.id = $1
@@ -322,9 +393,8 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
         if (order.status === 'pending' && status === 'confirmed') {
           const pedalResult = await client.query<{
             is_active: boolean
-            stock_count: string
           }>(
-            `select is_active, stock_count::text as stock_count
+            `select is_active
              from pedals
              where id = $1
              for update`,
@@ -339,37 +409,51 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
             )
           }
 
-          const reservedResult = await client.query<{ reserved_quantity: string }>(
-            `select coalesce(sum(oi.quantity), 0)::text as reserved_quantity
-             from orders reserved_order
-             join order_items oi on oi.order_id = reserved_order.id
-             where oi.pedal_id = $1
-               and reserved_order.id <> $2
-               and reserved_order.status = any($3::text[])
-               and daterange(
-                 reserved_order.rental_start_date,
-                 reserved_order.rental_end_date,
-                 '[]'
-               ) && daterange($4::date, $5::date, '[]')`,
+          const unitResult = await client.query<{ id: string }>(
+            `select pu.id::text as id
+             from pedal_units pu
+             where pu.pedal_id = $1
+               and pu.status = 'available'
+               and not exists (
+                 select 1
+                 from order_item_allocations existing_allocation
+                 join order_items allocated_item
+                   on allocated_item.id = existing_allocation.order_item_id
+                 join orders allocated_order
+                   on allocated_order.id = allocated_item.order_id
+                 where existing_allocation.pedal_unit_id = pu.id
+                   and allocated_order.status = any($2::text[])
+                   and daterange(
+                     allocated_order.rental_start_date,
+                     allocated_order.rental_end_date,
+                     '[]'
+                   ) && daterange($3::date, $4::date, '[]')
+               )
+             order by pu.id
+             limit 1
+             for update of pu`,
             [
               order.pedal_id,
-              orderId,
               ['confirmed', 'packing', 'shipped', 'delivered'],
               order.rental_start_date,
               order.rental_end_date,
             ]
           )
-          const reservedQuantity = BigInt(
-            reservedResult.rows[0]?.reserved_quantity ?? '0'
-          )
-          const requestedQuantity = BigInt(order.quantity)
+          const unit = unitResult.rows[0]
 
-          if (reservedQuantity + requestedQuantity > BigInt(pedal.stock_count)) {
+          if (!unit) {
             throw new OrderDomainError(
               'INSUFFICIENT_AVAILABILITY',
               'No inventory remains for this rental period'
             )
           }
+
+          await client.query(
+            `insert into order_item_allocations (
+               order_item_id, pedal_unit_id, allocated_by_user_id
+             ) values ($1, $2, $3)`,
+            [order.order_item_id, unit.id, adminUserId]
+          )
         }
 
         await client.query(
@@ -389,7 +473,7 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
             adminUserId,
           ]
         )
-        const transitioned = await queryOrders(client, 'o.id = $1', [orderId])
+        const transitioned = await queryOrders(client, 'o.id = $1', [orderId], true)
 
         if (!transitioned[0]) {
           throw new Error('Transitioned order could not be loaded')

@@ -23,7 +23,16 @@ export type OrderEvent = {
   createdAt: string
 }
 
-export type OrderDetail = {
+export type AllocatedPedalUnit = {
+  assetTag: string
+  serialNumber: string | null
+}
+
+export type OrderAccessScope =
+  | { kind: 'admin' }
+  | { kind: 'customer'; userId: string }
+
+type OrderDetailBase = {
   id: string
   userId: string
   customerDisplayName: string
@@ -49,3 +58,11 @@ export type OrderDetail = {
   }
   events: OrderEvent[]
 }
+
+export type CustomerOrderDetail = OrderDetailBase
+
+export type AdminOrderDetail = OrderDetailBase & {
+  allocatedUnit: AllocatedPedalUnit | null
+}
+
+export type OrderDetail = CustomerOrderDetail | AdminOrderDetail

@@ -5,10 +5,12 @@ import { OrderDomainError } from './orders.errors.js'
 import { createPostgresOrdersRepository } from './orders.repo.js'
 
 const describeIntegration = process.env.RUN_DB_INTEGRATION === 'true' ? describe : describe.skip
-const testPhone = 'integration-20260805'
-const unavailableSlug = 'integration-unavailable-20260805'
-const availabilitySlug = 'integration-availability-20260805'
-const availabilityPhonePrefix = 'integration-availability-20260805'
+const testPhone = 'CODEX_UNIT_ORDER_ATOMIC_20260808'
+const unavailableSlug = 'codex-unit-unavailable-20260808'
+const availabilitySlug = 'codex-unit-availability-20260808'
+const availabilityAssetTag = 'CODEX_UNIT_AVAILABLE_001_20260808'
+const availabilitySerialNumber = 'CODEX-SERIAL-AVAILABLE-001-20260808'
+const availabilityPhonePrefix = 'CODEX_UNIT_ORDER_20260808'
 
 describeIntegration('PostgreSQL customer orders repository', () => {
   const repository = createPostgresOrdersRepository(pool)
@@ -48,9 +50,9 @@ describeIntegration('PostgreSQL customer orders repository', () => {
     const unavailable = await pool.query<{ id: string }>(
       `insert into pedals (
          type_id, brand, model, slug, description, daily_rate,
-         deposit_amount, stock_count, asset_source, audio_preset,
+         deposit_amount, asset_source, audio_preset,
          visual_config, is_active
-       ) values ($1, 'Integration', 'Unavailable', $2, '', 10, 100, 0,
+       ) values ($1, 'CODEX Unit', 'Unavailable 20260808', $2, '', 10, 100,
          'pending', '{}', '{}', true)
        returning id::text as id`,
       [type.rows[0].id, unavailableSlug]
@@ -59,14 +61,20 @@ describeIntegration('PostgreSQL customer orders repository', () => {
     const availability = await pool.query<{ id: string }>(
       `insert into pedals (
          type_id, brand, model, slug, description, daily_rate,
-         deposit_amount, stock_count, asset_source, audio_preset,
+         deposit_amount, asset_source, audio_preset,
          visual_config, is_active
-       ) values ($1, 'Integration', 'One Available', $2, '', 20, 200, 1,
+       ) values ($1, 'CODEX Unit', 'One Available 20260808', $2, '', 20, 200,
          'pending', '{}', '{}', true)
        returning id::text as id`,
       [type.rows[0].id, availabilitySlug]
     )
     availabilityPedalId = availability.rows[0]?.id ?? ''
+    await pool.query(
+      `insert into pedal_units (
+         pedal_id, asset_tag, serial_number, status
+       ) values ($1, $2, $3, 'available')`,
+      [availabilityPedalId, availabilityAssetTag, availabilitySerialNumber]
+    )
   })
 
   afterAll(async () => {
@@ -128,10 +136,18 @@ describeIntegration('PostgreSQL customer orders repository', () => {
     const created = orders.find((order) => order.shippingPhone === testPhone)
 
     expect(created).toBeDefined()
-    await expect(repository.getOrderById(created?.id ?? '', customerId)).resolves.toMatchObject({
-      id: created?.id,
-    })
-    await expect(repository.getOrderById(created?.id ?? '', '999999999')).resolves.toBeNull()
+    await expect(
+      repository.getOrderById(created?.id ?? '', {
+        kind: 'customer',
+        userId: customerId,
+      })
+    ).resolves.toMatchObject({ id: created?.id })
+    await expect(
+      repository.getOrderById(created?.id ?? '', {
+        kind: 'customer',
+        userId: '999999999',
+      })
+    ).resolves.toBeNull()
   })
 
   it('rejects an inactive or zero-stock pedal without partial order rows', async () => {
@@ -162,6 +178,68 @@ describeIntegration('PostgreSQL customer orders repository', () => {
       [testPhone + '-unavailable']
     )
     expect(after.rows[0]).toEqual(before.rows[0])
+  })
+
+  it('records the selected physical unit and allocation actor on confirmation', async () => {
+    const created = await repository.createOrder(
+      customerId,
+      {
+        pedalId: availabilityPedalId,
+        rentalStartDate: '2099-02-20',
+        rentalEndDate: '2099-02-22',
+        shippingName: 'CODEX Unit Allocation Actor',
+        shippingPhone: `${availabilityPhonePrefix}-actor`,
+        shippingAddress: 'CODEX Unit allocation actor address',
+      },
+      '2026-08-08'
+    )
+    const confirmed = await repository.transitionOrderStatus(
+      created.id,
+      'confirmed',
+      adminId
+    )
+
+    expect(confirmed).toMatchObject({
+      status: 'confirmed',
+      allocatedUnit: {
+        assetTag: availabilityAssetTag,
+        serialNumber: availabilitySerialNumber,
+      },
+    })
+
+    const allocation = await pool.query<{
+      allocated_by_user_id: string
+      asset_tag: string
+    }>(
+      `select
+         oia.allocated_by_user_id::text,
+         pu.asset_tag
+       from order_item_allocations oia
+       join order_items oi on oi.id = oia.order_item_id
+       join pedal_units pu on pu.id = oia.pedal_unit_id
+       where oi.order_id = $1`,
+      [created.id]
+    )
+
+    expect(allocation.rows).toEqual([
+      {
+        allocated_by_user_id: adminId,
+        asset_tag: availabilityAssetTag,
+      },
+    ])
+
+    const customerDetail = await repository.getOrderById(created.id, {
+      kind: 'customer',
+      userId: customerId,
+    })
+    const adminDetail = await repository.getOrderById(created.id, {
+      kind: 'admin',
+    })
+
+    expect(customerDetail).not.toHaveProperty('allocatedUnit')
+    expect(adminDetail).toMatchObject({
+      allocatedUnit: { assetTag: availabilityAssetTag },
+    })
   })
 
   it('serializes overlapping confirmations so stock one cannot be double-booked', async () => {
@@ -216,6 +294,21 @@ describeIntegration('PostgreSQL customer orders repository', () => {
     )
     expect(confirmationEvents.rows[0]?.count).toBe('1')
 
+    const allocations = await pool.query<{
+      asset_tag: string
+      order_id: string
+    }>(
+      `select oi.order_id::text, pu.asset_tag
+       from order_item_allocations oia
+       join order_items oi on oi.id = oia.order_item_id
+       join pedal_units pu on pu.id = oia.pedal_unit_id
+       where oi.order_id = any($1::bigint[])`,
+      [[first.id, second.id]]
+    )
+    expect(allocations.rows).toEqual([
+      expect.objectContaining({ asset_tag: availabilityAssetTag }),
+    ])
+
     const pendingQueue = await repository.listAdminOrders('pending')
     const pending = pendingQueue.find(
       (order) => order.id === first.id || order.id === second.id
@@ -233,6 +326,51 @@ describeIntegration('PostgreSQL customer orders repository', () => {
         expect.objectContaining({ type: 'order_cancelled' }),
       ]),
     })
+  })
+
+  it('reuses one physical unit for non-overlapping confirmed orders', async () => {
+    const createNonOverlappingOrder = (
+      suffix: string,
+      rentalStartDate: string,
+      rentalEndDate: string
+    ) =>
+      repository.createOrder(
+        customerId,
+        {
+          pedalId: availabilityPedalId,
+          rentalStartDate,
+          rentalEndDate,
+          shippingName: `CODEX Unit Reuse ${suffix}`,
+          shippingPhone: `${availabilityPhonePrefix}-reuse-${suffix}`,
+          shippingAddress: 'CODEX Unit reuse integration address',
+        },
+        '2026-08-08'
+      )
+    const first = await createNonOverlappingOrder(
+      'one',
+      '2099-07-10',
+      '2099-07-12'
+    )
+    const second = await createNonOverlappingOrder(
+      'two',
+      '2099-07-13',
+      '2099-07-15'
+    )
+
+    await repository.transitionOrderStatus(first.id, 'confirmed', adminId)
+    await repository.transitionOrderStatus(second.id, 'confirmed', adminId)
+
+    const allocations = await pool.query<{ pedal_unit_id: string }>(
+      `select oia.pedal_unit_id::text
+       from order_item_allocations oia
+       join order_items oi on oi.id = oia.order_item_id
+       where oi.order_id = any($1::bigint[])
+       order by oi.order_id`,
+      [[first.id, second.id]]
+    )
+
+    expect(allocations.rows).toHaveLength(2)
+    expect(new Set(allocations.rows.map((row) => row.pedal_unit_id)).size).toBe(1)
   })
 
   it('advances a real order through the complete fulfillment lifecycle', async () => {
@@ -319,16 +457,92 @@ describeIntegration('PostgreSQL customer orders repository', () => {
     )
 
     const stored = await pool.query<{
+      allocation_count: string
       event_count: string
       status: string
     }>(
       `select
          o.status,
-         (select count(*) from order_events where order_id = o.id)::text as event_count
+         (select count(*) from order_events where order_id = o.id)::text as event_count,
+         (
+           select count(*)
+           from order_item_allocations oia
+           join order_items oi on oi.id = oia.order_item_id
+           where oi.order_id = o.id
+         )::text as allocation_count
        from orders o
        where o.id = $1`,
       [created.id]
     )
-    expect(stored.rows[0]).toEqual({ status: 'pending', event_count: '1' })
+    expect(stored.rows[0]).toEqual({
+      status: 'pending',
+      event_count: '1',
+      allocation_count: '0',
+    })
+  })
+
+  it('rolls back confirmation when the only unit becomes unavailable', async () => {
+    const created = await repository.createOrder(
+      customerId,
+      {
+        pedalId: availabilityPedalId,
+        rentalStartDate: '2099-06-10',
+        rentalEndDate: '2099-06-12',
+        shippingName: 'CODEX Unit Maintenance Conflict',
+        shippingPhone: `${availabilityPhonePrefix}-maintenance`,
+        shippingAddress: 'CODEX Unit maintenance conflict address',
+      },
+      '2026-08-08'
+    )
+
+    await pool.query(
+      `update pedal_units
+       set status = 'maintenance'
+       where asset_tag = $1`,
+      [availabilityAssetTag]
+    )
+
+    try {
+      await expect(
+        repository.transitionOrderStatus(created.id, 'confirmed', adminId)
+      ).rejects.toEqual(
+        new OrderDomainError(
+          'INSUFFICIENT_AVAILABILITY',
+          'No inventory remains for this rental period'
+        )
+      )
+
+      const stored = await pool.query<{
+        allocation_count: string
+        event_count: string
+        status: string
+      }>(
+        `select
+           o.status,
+           (select count(*) from order_events where order_id = o.id)::text as event_count,
+           (
+             select count(*)
+             from order_item_allocations oia
+             join order_items oi on oi.id = oia.order_item_id
+             where oi.order_id = o.id
+           )::text as allocation_count
+         from orders o
+         where o.id = $1`,
+        [created.id]
+      )
+
+      expect(stored.rows[0]).toEqual({
+        status: 'pending',
+        event_count: '1',
+        allocation_count: '0',
+      })
+    } finally {
+      await pool.query(
+        `update pedal_units
+         set status = 'available'
+         where asset_tag = $1`,
+        [availabilityAssetTag]
+      )
+    }
   })
 })
