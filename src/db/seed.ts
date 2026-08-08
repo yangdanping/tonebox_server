@@ -11,7 +11,7 @@ type SeedPedal = {
   description: string
   dailyRate: string
   depositAmount: string
-  stockCount: number
+  unitCount: number
   imageUrl?: string
   imageAlt: string
   assetSource?: 'pending' | 'reference_photo' | 'inventory_photo'
@@ -53,7 +53,7 @@ const pedals: SeedPedal[] = [
     description: 'A compact delay and reverb voice for ambient trails, soft repeats, and clean swells.',
     dailyRate: '45.00',
     depositAmount: '600.00',
-    stockCount: 2,
+    unitCount: 2,
     imageAlt: 'EarthQuaker Devices Dispatch Master pedal',
     audioPreset: { family: 'delay', mix: 0.58, feedback: 0.42, timeMs: 480, tone: 0.64 },
     visualConfig: { accentColor: '#7187ff' },
@@ -67,7 +67,7 @@ const pedals: SeedPedal[] = [
     description: 'Touch-sensitive grit that moves from clean boost to loose rhythm breakup.',
     dailyRate: '28.00',
     depositAmount: '320.00',
-    stockCount: 4,
+    unitCount: 4,
     imageAlt: 'Boss BD-2 Blues Driver pedal',
     imageUrl: '/images/pedals/boss-bd-2-blues-driver.jpg',
     assetSource: 'reference_photo',
@@ -87,7 +87,7 @@ const pedals: SeedPedal[] = [
     description: 'Compact reverb with room, hall, plate, shimmer, and dynamic spaces in the Boss enclosure.',
     dailyRate: '36.00',
     depositAmount: '520.00',
-    stockCount: 2,
+    unitCount: 2,
     imageAlt: 'Boss RV-6 compact reverb pedal',
     audioPreset: { family: 'reverb', mix: 0.5, decay: 0.68, preDelayMs: 34, shimmer: 0.28 },
     visualConfig: { accentColor: '#111827' },
@@ -101,7 +101,7 @@ const pedals: SeedPedal[] = [
     description: 'Thick sustaining fuzz for garage riffs, shoegaze walls, and singing leads.',
     dailyRate: '32.00',
     depositAmount: '380.00',
-    stockCount: 3,
+    unitCount: 3,
     imageAlt: 'Electro-Harmonix Big Muff Pi pedal',
     imageUrl: '/images/pedals/electro-harmonix-big-muff-pi.jpg',
     assetSource: 'reference_photo',
@@ -121,7 +121,7 @@ const pedals: SeedPedal[] = [
     description: 'Studio-grade room, plate, and shimmer-style reverb for polished spatial parts.',
     dailyRate: '58.00',
     depositAmount: '900.00',
-    stockCount: 1,
+    unitCount: 1,
     imageAlt: 'Strymon blueSky reverb pedal',
     audioPreset: { family: 'reverb', mix: 0.52, decay: 0.74, preDelayMs: 42, shimmer: 0.22 },
     visualConfig: { accentColor: '#93c5fd' },
@@ -135,7 +135,7 @@ const pedals: SeedPedal[] = [
     description: 'Dark analog repeats that tuck behind rhythm parts and slapback lines.',
     dailyRate: '30.00',
     depositAmount: '360.00',
-    stockCount: 2,
+    unitCount: 2,
     imageAlt: 'MXR Carbon Copy analog delay pedal',
     audioPreset: { family: 'delay', mix: 0.36, feedback: 0.28, timeMs: 165, modulation: 0.18 },
     visualConfig: { accentColor: '#166534' },
@@ -149,7 +149,7 @@ const pedals: SeedPedal[] = [
     description: 'Chorus and vibrato texture for wide clean parts and woozy indie movement.',
     dailyRate: '38.00',
     depositAmount: '520.00',
-    stockCount: 2,
+    unitCount: 2,
     imageAlt: 'Walrus Audio Julia chorus vibrato pedal',
     imageUrl: '/images/pedals/walrus-audio-julia.jpg',
     assetSource: 'reference_photo',
@@ -169,7 +169,7 @@ const pedals: SeedPedal[] = [
     description: 'A low-gain preamp and overdrive for touch-sensitive boost, edge-of-breakup rhythm, and warm lead focus.',
     dailyRate: '34.00',
     depositAmount: '420.00',
-    stockCount: 2,
+    unitCount: 2,
     imageAlt: 'Walrus Audio Voyager preamp and overdrive pedal',
     imageUrl: '/images/pedals/walrus-audio-voyager.png',
     assetSource: 'reference_photo',
@@ -190,7 +190,7 @@ const pedals: SeedPedal[] = [
     description: 'A buffered chromatic pedal tuner with a high-brightness meter and guitar or bass tuning modes.',
     dailyRate: '18.00',
     depositAmount: '220.00',
-    stockCount: 3,
+    unitCount: 3,
     imageAlt: 'Boss TU-3 Chromatic Tuner pedal',
     imageUrl: '/images/pedals/boss-tu-3-chromatic-tuner.png',
     assetSource: 'reference_photo',
@@ -249,7 +249,6 @@ async function seedPedals(client: PoolClient) {
          description,
          daily_rate,
          deposit_amount,
-         stock_count,
          image_url,
          image_alt,
          asset_source,
@@ -261,8 +260,8 @@ async function seedPedals(client: PoolClient) {
          visual_config
        )
        values (
-         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-         $12, $13, $14, $15, $16::jsonb, $17::jsonb
+         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+         $11, $12, $13, $14, $15::jsonb, $16::jsonb
        )
        on conflict (slug) do update set
          type_id = excluded.type_id,
@@ -271,7 +270,6 @@ async function seedPedals(client: PoolClient) {
          description = excluded.description,
          daily_rate = excluded.daily_rate,
          deposit_amount = excluded.deposit_amount,
-         stock_count = excluded.stock_count,
          image_url = excluded.image_url,
          image_alt = excluded.image_alt,
          asset_source = excluded.asset_source,
@@ -291,7 +289,6 @@ async function seedPedals(client: PoolClient) {
         pedal.description,
         pedal.dailyRate,
         pedal.depositAmount,
-        pedal.stockCount,
         pedal.imageUrl ?? null,
         pedal.imageAlt,
         pedal.assetSource ?? 'pending',
@@ -305,6 +302,18 @@ async function seedPedals(client: PoolClient) {
     )
 
     const pedalId = pedalResult.rows[0].id
+
+    for (let unitNumber = 1; unitNumber <= pedal.unitCount; unitNumber += 1) {
+      const assetTag = `TB-P${String(pedalId).padStart(6, '0')}-U${String(unitNumber).padStart(3, '0')}`
+
+      await client.query(
+        `insert into pedal_units (pedal_id, asset_tag, status)
+         values ($1, $2, 'available')
+         on conflict do nothing`,
+        [pedalId, assetTag]
+      )
+    }
+
     await client.query('delete from pedal_tone_tags where pedal_id = $1', [pedalId])
 
     for (const toneTagSlug of pedal.toneTagSlugs) {

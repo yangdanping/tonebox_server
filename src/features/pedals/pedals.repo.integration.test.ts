@@ -141,4 +141,77 @@ describeIntegration('PostgreSQL pedals repository', () => {
       client.release()
     }
   })
+
+  it('has a physical pedal unit inventory relation', async () => {
+    const result = await pool.query<{ relation: string | null }>(
+      `select to_regclass('public.pedal_units')::text as relation`
+    )
+
+    expect(result.rows[0]?.relation).toBe('pedal_units')
+  })
+
+  it('derives catalog availability from physical unit status', async () => {
+    const slug = 'codex-unit-catalog-model-20260808'
+    const firstAssetTag = 'CODEX_UNIT_CATALOG_001_20260808'
+    const secondAssetTag = 'CODEX_UNIT_CATALOG_002_20260808'
+
+    await pool.query('delete from pedals where slug = $1', [slug])
+    const type = await pool.query<{ id: string }>(
+      'select id::text as id from pedal_types order by id limit 1'
+    )
+    const inserted = await pool.query<{ id: string }>(
+      `insert into pedals (
+         type_id, brand, model, slug, description, daily_rate,
+         deposit_amount, asset_source, audio_preset, visual_config, is_active
+       ) values (
+         $1, 'CODEX Unit', 'Catalog Model 20260808', $2, '', 10, 100,
+         'pending', '{}', '{}', true
+       )
+       returning id::text as id`,
+      [type.rows[0]?.id, slug]
+    )
+    const pedalId = inserted.rows[0]?.id
+
+    if (!pedalId) {
+      throw new Error('Expected catalog test pedal id')
+    }
+
+    try {
+      await pool.query(
+        `insert into pedal_units (pedal_id, asset_tag, status)
+         values ($1, $2, 'available'), ($1, $3, 'available')`,
+        [pedalId, firstAssetTag, secondAssetTag]
+      )
+
+      await expect(repository.getPedalById(pedalId)).resolves.toMatchObject({
+        stockCount: 2,
+      })
+
+      await pool.query(
+        `update pedal_units
+         set status = 'maintenance'
+         where asset_tag = $1`,
+        [secondAssetTag]
+      )
+
+      await expect(repository.getPedalById(pedalId)).resolves.toMatchObject({
+        stockCount: 1,
+      })
+
+      await pool.query(
+        `update pedal_units
+         set status = 'retired'
+         where asset_tag = $1`,
+        [firstAssetTag]
+      )
+      const available = await repository.listPedals({
+        q: 'Catalog Model 20260808',
+        availableOnly: true,
+      })
+
+      expect(available).toEqual([])
+    } finally {
+      await pool.query('delete from pedals where id = $1', [pedalId])
+    }
+  })
 })

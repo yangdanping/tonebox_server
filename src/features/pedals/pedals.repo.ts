@@ -87,7 +87,12 @@ function createPedalSelect(whereClauses: string[]) {
       p.description,
       p.daily_rate,
       p.deposit_amount,
-      p.stock_count,
+      (
+        select count(*)::text
+        from pedal_units pu
+        where pu.pedal_id = p.id
+          and pu.status = 'available'
+      ) as stock_count,
       p.image_url,
       p.image_alt,
       p.asset_source,
@@ -152,7 +157,14 @@ export function createPostgresPedalsRepository(db: Pool = pool): PedalsRepositor
       }
 
       if (filters.availableOnly) {
-        whereClauses.push('p.stock_count > 0')
+        whereClauses.push(`
+          exists (
+            select 1
+            from pedal_units pu_available
+            where pu_available.pedal_id = p.id
+              and pu_available.status = 'available'
+          )
+        `)
       }
 
       const result = await db.query<PedalRow>(
