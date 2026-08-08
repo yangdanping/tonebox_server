@@ -64,7 +64,17 @@ Seed 只允许 `NODE_ENV=development`，要求 `SEED_USER_PASSWORD` 至少 12 �
 
 迁移是前向执行的。不要修改已经应用的 SQL 文件；需要变更 schema 时新增下一编号迁移。
 
-004 在存在 `confirmed`、`packing`、`shipped`、`delivered` 订单时会拒绝执行，因为旧数据无法安全推断实际单件。无活跃订单时，它按旧数量回填单件并安装短期 `stock_count` 兼容触发器；新后端接管后由 005 删除触发器和旧字段。两者是同一发布的分阶段切换，不是长期双写方案。
+004 先取得 `orders` 的 `EXCLUSIVE` 表锁，再检查 `confirmed`、`packing`、`shipped`、`delivered` 订单；存在活跃订单时会拒绝执行，因为旧数据无法安全推断实际单件。无活跃订单时，它按旧数量回填单件、安装短期 `stock_count` 兼容触发器，并永久要求活跃订单先有 allocation。这个不变量会阻止仍运行的旧后端在 004 后写出无分配确认单。
+
+需要保留旧后端兼容窗口时，使用可执行的两阶段命令：
+
+```bash
+pnpm db:migrate --to 004_unit_inventory_and_allocations.sql
+# 部署并验证新后端已接管；新代码在 004 schema 上可运行
+pnpm db:migrate
+```
+
+第二条命令只应用剩余的 005，删除兼容触发器、函数和旧字段。004/005 是同一发布的分阶段切换，不是长期双写方案。全新环境或已经停止旧代码的环境可以直接运行不带 `--to` 的完整迁移。
 
 ## API
 
@@ -186,7 +196,7 @@ feature route 通过 repository interface 接收依赖。快速 route 测试使�
 pnpm test
 ```
 
-真实 PostgreSQL catalog 和订单集成测试：
+真实 PostgreSQL migration、catalog 和订单集成测试：
 
 ```bash
 pnpm test:integration

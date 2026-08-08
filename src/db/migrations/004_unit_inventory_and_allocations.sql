@@ -1,3 +1,5 @@
+lock table orders in exclusive mode;
+
 do $$
 begin
   if exists (
@@ -59,13 +61,47 @@ create index order_item_allocations_pedal_unit_id_idx
 create index order_item_allocations_allocated_by_user_id_idx
   on order_item_allocations (allocated_by_user_id);
 
+create function require_active_order_unit_allocation()
+returns trigger
+language plpgsql
+as $$
+begin
+  if new.status in ('confirmed', 'packing', 'shipped', 'delivered')
+    and (
+      tg_op = 'INSERT'
+      or (tg_op = 'UPDATE' and old.status is distinct from new.status)
+    )
+    and not exists (
+      select 1
+      from order_items oi
+      join order_item_allocations oia on oia.order_item_id = oi.id
+      where oi.order_id = new.id
+    )
+  then
+    raise exception using
+      errcode = '23514',
+      message = 'Active orders require a physical unit allocation';
+  end if;
+
+  return new;
+end;
+$$;
+
+create trigger orders_require_active_unit_allocation
+before insert or update of status on orders
+for each row execute function require_active_order_unit_allocation();
+
 insert into pedal_units (pedal_id, asset_tag, status)
 select
   p.id,
   format(
     'TB-P%s-U%s',
-    lpad(p.id::text, 6, '0'),
-    lpad(unit_number::text, 3, '0')
+    lpad(p.id::text, greatest(6, length(p.id::text)), '0'),
+    lpad(
+      unit_number::text,
+      greatest(3, length(unit_number::text)),
+      '0'
+    )
   ),
   'available'
 from pedals p

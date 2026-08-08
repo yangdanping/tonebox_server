@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
+import { parseMigrationTarget, planMigrations } from './migration-plan.js'
 import { pool } from './pool.js'
 
 const migrationsDir = path.resolve(process.cwd(), 'src/db/migrations')
@@ -26,17 +27,14 @@ async function getAppliedVersions() {
   return new Set(result.rows.map((row) => row.version))
 }
 
-export async function runMigrations() {
+export async function runMigrations(target?: string) {
   await ensureMigrationsTable()
 
   const appliedVersions = await getAppliedVersions()
   const files = await getMigrationFiles()
+  const pendingMigrations = planMigrations(files, appliedVersions, target)
 
-  for (const file of files) {
-    if (appliedVersions.has(file)) {
-      continue
-    }
-
+  for (const file of pendingMigrations) {
     const sql = await fs.readFile(path.join(migrationsDir, file), 'utf8')
     const client = await pool.connect()
 
@@ -55,7 +53,9 @@ export async function runMigrations() {
   }
 }
 
-runMigrations()
+const target = parseMigrationTarget(process.argv.slice(2))
+
+runMigrations(target)
   .then(() => pool.end())
   .catch(async (error: unknown) => {
     console.error(error)

@@ -373,6 +373,56 @@ describeIntegration('PostgreSQL customer orders repository', () => {
     expect(new Set(allocations.rows.map((row) => row.pedal_unit_id)).size).toBe(1)
   })
 
+  it('treats touching endpoints as overlapping through every active state, then reuses after return', async () => {
+    const createEndpointOrder = (
+      suffix: string,
+      rentalStartDate: string,
+      rentalEndDate: string
+    ) =>
+      repository.createOrder(
+        customerId,
+        {
+          pedalId: availabilityPedalId,
+          rentalStartDate,
+          rentalEndDate,
+          shippingName: `CODEX Unit Endpoint ${suffix}`,
+          shippingPhone: `${availabilityPhonePrefix}-endpoint-${suffix}`,
+          shippingAddress: 'CODEX Unit endpoint integration address',
+        },
+        '2026-08-08'
+      )
+    const first = await createEndpointOrder('one', '2099-08-10', '2099-08-12')
+    const second = await createEndpointOrder('two', '2099-08-12', '2099-08-14')
+
+    await repository.transitionOrderStatus(first.id, 'confirmed', adminId)
+
+    for (const target of ['packing', 'shipped', 'delivered'] as const) {
+      await expect(
+        repository.transitionOrderStatus(second.id, 'confirmed', adminId)
+      ).rejects.toEqual(
+        new OrderDomainError(
+          'INSUFFICIENT_AVAILABILITY',
+          'No inventory remains for this rental period'
+        )
+      )
+      await repository.transitionOrderStatus(first.id, target, adminId)
+    }
+
+    await expect(
+      repository.transitionOrderStatus(second.id, 'confirmed', adminId)
+    ).rejects.toEqual(
+      new OrderDomainError(
+        'INSUFFICIENT_AVAILABILITY',
+        'No inventory remains for this rental period'
+      )
+    )
+    await repository.transitionOrderStatus(first.id, 'returned', adminId)
+
+    await expect(
+      repository.transitionOrderStatus(second.id, 'confirmed', adminId)
+    ).resolves.toMatchObject({ status: 'confirmed' })
+  })
+
   it('advances a real order through the complete fulfillment lifecycle', async () => {
     const created = await repository.createOrder(
       customerId,
