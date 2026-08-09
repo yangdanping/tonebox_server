@@ -13,6 +13,12 @@ const safeUser: AuthUser = {
   role: 'customer',
   displayName: 'Neo',
 }
+const safeAdmin: AuthUser = {
+  id: '1',
+  username: 'ydp',
+  role: 'admin',
+  displayName: 'YDP',
+}
 
 function jsonRequest(body: unknown) {
   return {
@@ -97,6 +103,127 @@ describe('auth routes', () => {
       error: {
         code: 'INVALID_CREDENTIALS',
         message: 'Invalid username or password',
+        details: {},
+      },
+    })
+    expect(repository.createSession).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['customer', 'neo', safeUser],
+    ['admin', 'ydp', safeAdmin],
+  ] as const)(
+    'creates a normal development session for the %s role',
+    async (role, username, expectedUser) => {
+      const repository = createRepository({
+        findLoginUser: vi.fn().mockImplementation(async (requestedUsername) => ({
+          ...(requestedUsername === 'ydp' ? safeAdmin : safeUser),
+          passwordHash: 'not-used-for-development-login',
+        })),
+      })
+      const app = createApp({
+        authRepository: repository,
+        nodeEnv: 'development',
+        now: () => now,
+      })
+
+      const res = await app.request('/auth/dev-login', jsonRequest({ role }))
+
+      expect(res.status).toBe(200)
+      await expect(res.json()).resolves.toEqual({ data: expectedUser })
+      const setCookie = res.headers.get('set-cookie') ?? ''
+      const rawToken = /tonebox_session=([^;]+)/.exec(setCookie)?.[1]
+
+      expect(repository.findLoginUser).toHaveBeenCalledWith(username)
+      expect(repository.createSession).toHaveBeenCalledWith(
+        expectedUser.id,
+        hashSessionToken(rawToken ?? ''),
+        new Date('2026-08-12T05:00:00.000Z')
+      )
+      expect(setCookie).toContain('HttpOnly')
+      expect(setCookie).toContain('SameSite=Lax')
+    }
+  )
+
+  it.each([undefined, 'test', 'production'])(
+    'hides development login when NODE_ENV is %s',
+    async (nodeEnv) => {
+      const repository = createRepository()
+      const app = createApp({ authRepository: repository, nodeEnv, now: () => now })
+
+      const res = await app.request('/auth/dev-login', jsonRequest({ role: 'customer' }))
+
+      expect(res.status).toBe(404)
+      expect(repository.findLoginUser).not.toHaveBeenCalled()
+      expect(repository.createSession).not.toHaveBeenCalled()
+    }
+  )
+
+  it('validates the development role without querying an account', async () => {
+    const repository = createRepository()
+    const app = createApp({
+      authRepository: repository,
+      nodeEnv: 'development',
+      now: () => now,
+    })
+
+    const res = await app.request('/auth/dev-login', jsonRequest({ role: 'owner' }))
+
+    expect(res.status).toBe(400)
+    await expect(res.json()).resolves.toEqual({
+      error: {
+        code: 'INVALID_DEV_LOGIN',
+        message: 'Invalid development login request',
+        details: { field: 'role' },
+      },
+    })
+    expect(repository.findLoginUser).not.toHaveBeenCalled()
+  })
+
+  it('reports a missing development seed account without creating it', async () => {
+    const repository = createRepository({
+      findLoginUser: vi.fn().mockResolvedValue(null),
+    })
+    const app = createApp({
+      authRepository: repository,
+      nodeEnv: 'development',
+      now: () => now,
+    })
+
+    const res = await app.request('/auth/dev-login', jsonRequest({ role: 'customer' }))
+
+    expect(res.status).toBe(503)
+    await expect(res.json()).resolves.toEqual({
+      error: {
+        code: 'DEV_ACCOUNT_UNAVAILABLE',
+        message: 'Development account is unavailable. Run pnpm db:seed.',
+        details: {},
+      },
+    })
+    expect(repository.createSession).not.toHaveBeenCalled()
+  })
+
+  it('rejects a development seed account whose stored role has drifted', async () => {
+    const repository = createRepository({
+      findLoginUser: vi.fn().mockResolvedValue({
+        ...safeAdmin,
+        username: 'neo',
+        passwordHash: 'not-used-for-development-login',
+      }),
+    })
+    const app = createApp({
+      authRepository: repository,
+      nodeEnv: 'development',
+      now: () => now,
+    })
+
+    const res = await app.request('/auth/dev-login', jsonRequest({ role: 'customer' }))
+
+    expect(res.status).toBe(503)
+    await expect(res.json()).resolves.toEqual({
+      error: {
+        code: 'DEV_ACCOUNT_UNAVAILABLE',
+        message: 'Development account is unavailable. Run pnpm db:seed.',
         details: {},
       },
     })

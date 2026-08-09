@@ -50,6 +50,8 @@ pnpm db:seed
 
 Seed 只允许 `NODE_ENV=development`，要求 `SEED_USER_PASSWORD` 至少 12 个字符。重复运行会同步种子用户的角色和 profile，但不会覆盖已有密码哈希。目录 seed 会用确定性 asset tag 幂等补齐单件；它不会重新激活维护/退役单件，也不会删除额外库存。
 
+开发前端的角色入口调用 `POST /auth/dev-login`：`customer`/`admin` 分别使用既有 `neo`/`ydp`，且实际数据库角色必须一致。这个接口不验证或返回密码，也不创建账号；缺少种子账号时先运行 `pnpm db:seed`。非 development 环境对该路径返回 404。
+
 ## 数据库迁移
 
 迁移位于 `src/db/migrations/`，通过 `schema_migrations` 记录已应用文件：
@@ -88,6 +90,12 @@ pnpm db:migrate
 | GET    | `/pedal-types` | 效果器类型                                         |
 | GET    | `/tone-tags`   | 音色标签                                           |
 | POST   | `/auth/login`  | 用户名和密码登录                                   |
+
+### 开发接口
+
+| Method | Path              | 说明                                                          |
+| ------ | ----------------- | ------------------------------------------------------------- |
+| POST   | `/auth/dev-login` | 仅 development；按 `customer`/`admin` 创建真实数据库 session |
 
 ### Session 接口
 
@@ -162,6 +170,7 @@ pending ──> confirmed ──> packing ──> shipped ──> delivered ─�
 ## Session 与安全边界
 
 - 密码使用 bcrypt 验证；
+- `/auth/dev-login` 只在 development 可用，只解析既有种子账号并验证其实际角色，其他环境返回 404；
 - 服务端生成随机 token，浏览器收到 HttpOnly、SameSite=Lax cookie；
 - production cookie 启用 Secure；
 - 数据库只保存 token 的 SHA-256 hash 和过期时间；
