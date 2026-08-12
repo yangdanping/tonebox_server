@@ -103,4 +103,70 @@ describeIntegration('PostgreSQL inventory repository', () => {
       await pool.query('delete from pedals where id = $1', [pedalId])
     }
   })
+
+  it('orders model groups by case-insensitive brand, model, and id', async () => {
+    const orderingSlugs = [
+      'codex-inventory-order-zeta-20260812',
+      'codex-inventory-order-beta-same-one-20260812',
+      'codex-inventory-order-alpha-20260812',
+      'codex-inventory-order-beta-alpha-20260812',
+      'codex-inventory-order-beta-same-two-20260812',
+    ]
+    await pool.query('delete from pedals where slug = any($1::text[])', [
+      orderingSlugs,
+    ])
+    const pedalType = await pool.query<{ id: string }>(
+      'select id::text as id from pedal_types order by id limit 1'
+    )
+    const insertedPedals = await pool.query<{
+      id: string
+      slug: string
+    }>(
+      `insert into pedals (
+         type_id, brand, model, slug, description, daily_rate,
+         deposit_amount, asset_source, audio_preset, visual_config, is_active
+       ) values
+         ($1, 'CODEX Zeta', 'Model', $2, '', 10, 100, 'pending', '{}', '{}', true),
+         ($1, 'CODEX Beta', 'Same', $3, '', 10, 100, 'pending', '{}', '{}', true),
+         ($1, 'codex alpha', 'Zed', $4, '', 10, 100, 'pending', '{}', '{}', true),
+         ($1, 'codex beta', 'alpha', $5, '', 10, 100, 'pending', '{}', '{}', true),
+         ($1, 'CODEX BETA', 'SAME', $6, '', 10, 100, 'pending', '{}', '{}', true)
+       returning id::text as id, slug`,
+      [pedalType.rows[0]?.id, ...orderingSlugs]
+    )
+    const idBySlug = new Map(
+      insertedPedals.rows.map((pedal) => [pedal.slug, pedal.id])
+    )
+    const insertedIds = insertedPedals.rows.map((pedal) => pedal.id)
+
+    try {
+      await pool.query(
+        `insert into pedal_units (pedal_id, asset_tag, status)
+         select id, 'CODEX_INVENTORY_ORDER_' || id::text || '_20260812', 'available'
+         from pedals
+         where id = any($1::bigint[])`,
+        [insertedIds]
+      )
+
+      const groups = await repository.listPedalUnits()
+      const orderedFixtureIds = groups
+        .map((group) => group.pedalId)
+        .filter((pedalId) => insertedIds.includes(pedalId))
+      const sameNameIds = [
+        idBySlug.get(orderingSlugs[1]),
+        idBySlug.get(orderingSlugs[4]),
+      ].sort((left, right) => BigInt(left ?? '0') < BigInt(right ?? '0') ? -1 : 1)
+
+      expect(orderedFixtureIds).toEqual([
+        idBySlug.get(orderingSlugs[2]),
+        idBySlug.get(orderingSlugs[3]),
+        ...sameNameIds,
+        idBySlug.get(orderingSlugs[0]),
+      ])
+    } finally {
+      await pool.query('delete from pedals where id = any($1::bigint[])', [
+        insertedIds,
+      ])
+    }
+  })
 })
