@@ -117,6 +117,7 @@ pnpm db:migrate
 | Method | Path                           | 说明                                                                                |
 | ------ | ------------------------------ | ----------------------------------------------------------------------------------- |
 | GET    | `/admin/orders?status=:status` | 按七种订单状态查看运营队列                                                          |
+| GET    | `/admin/pedal-units`            | 按型号只读查看全部实际单件；包含 inactive 型号，不包含 customer/订单信息             |
 | PATCH  | `/admin/orders/:id/status`     | 接受 `confirmed`、`cancelled`、`packing`、`shipped`、`delivered` 或 `returned` 目标 |
 
 业务成功响应使用：
@@ -166,6 +167,8 @@ pending ──> confirmed ──> packing ──> shipped ──> delivered ─�
 - 候选按单件 ID 排序，排除与 `confirmed`、`packing`、`shipped`、`delivered` 订单存在闭区间日期重叠的 allocation；
 - `returned` 保留历史 allocation，但不阻止未来非重叠或归还后的订单复用该单件；
 - customer 查询不 join、不选择、不返回 allocation、asset tag 或 serial number；admin 队列和详情返回 `allocatedUnit`。
+- admin-only `GET /admin/pedal-units` 通过独立 inventory repository 返回型号分组、单件字符串 ID、asset tag、可选 serial、状态和时间戳；这是只读视图，不建立第二套库存权威。
+- 只读入口没有 schema 变化，因此没有新增 migration；新增、补录序列号、状态转换与写入审计仍待后续独立设计和实现。
 
 ## Session 与安全边界
 
@@ -189,6 +192,7 @@ src/
 ├── config/                环境和服务器配置
 ├── db/                    pool、migration、seed、SQL migrations
 ├── features/auth/         登录、session 和用户仓储
+├── features/inventory/    admin-only 单件只读查询
 ├── features/pedals/       catalog schema、route、repository
 ├── features/orders/       日期金额规则、route、订单事务
 ├── http/api-response.ts   JSON envelope
