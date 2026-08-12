@@ -4,6 +4,8 @@ import { cors } from 'hono/cors'
 import { createAuthRoutes } from './features/auth/auth.routes.js'
 import { createPostgresAuthRepository, type AuthRepository } from './features/auth/auth.repo.js'
 import type { AuthEnv } from './features/auth/auth.types.js'
+import { createPostgresInventoryRepository, type InventoryRepository } from './features/inventory/inventory.repo.js'
+import { createInventoryRoutes } from './features/inventory/inventory.routes.js'
 import { createPostgresOrdersRepository, type OrdersRepository } from './features/orders/orders.repo.js'
 import { createOrdersRoutes } from './features/orders/orders.routes.js'
 import { createPedalsRoutes } from './features/pedals/pedals.routes.js'
@@ -13,6 +15,7 @@ import { handleError, handleNotFound } from './middleware/error.js'
 export type AppDependencies = {
   pedalsRepository?: PedalsRepository
   authRepository?: AuthRepository
+  inventoryRepository?: InventoryRepository
   ordersRepository?: OrdersRepository
   corsOrigin?: string
   nodeEnv?: string
@@ -36,6 +39,8 @@ export function createApp(dependencies: AppDependencies = {}) {
   const app = new Hono<AuthEnv>()
   const pedalsRepository = dependencies.pedalsRepository ?? createPostgresPedalsRepository()
   const authRepository = dependencies.authRepository ?? createPostgresAuthRepository()
+  const inventoryRepository =
+    dependencies.inventoryRepository ?? createPostgresInventoryRepository()
   const ordersRepository = dependencies.ordersRepository ?? createPostgresOrdersRepository()
   const corsOrigin = getCorsOrigin(dependencies.corsOrigin)
   const now = dependencies.now ?? (() => new Date())
@@ -77,6 +82,14 @@ export function createApp(dependencies: AppDependencies = {}) {
         repository: authRepository,
         now,
         nodeEnv: dependencies.nodeEnv,
+      })
+    )
+    .route(
+      '/',
+      createInventoryRoutes({
+        authRepository,
+        inventoryRepository,
+        now,
       })
     )
     .route(
