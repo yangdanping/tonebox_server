@@ -94,4 +94,29 @@ describe('app', () => {
     expect(res.headers.get('Access-Control-Allow-Methods')).toContain('PATCH')
     expect(res.headers.get('Access-Control-Allow-Private-Network')).toBe('true')
   })
+
+  it.each(['http://localhost:5173', '*'])(
+    'does not echo a mismatched origin for %s',
+    async (corsOrigin) => {
+      const response = await createApp({ corsOrigin }).request('/pedals', {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://untrusted.example',
+          'Access-Control-Request-Private-Network': 'true',
+          'Access-Control-Request-Method': 'GET',
+        },
+      })
+      expect(response.headers.get('Access-Control-Allow-Origin')).toBeNull()
+      expect(response.headers.get('Access-Control-Allow-Private-Network')).toBeNull()
+    }
+  )
+
+  it.each(['/auth/me', '/orders', '/admin/pedal-units'])(
+    'prevents caching private data from %s',
+    async (path) => {
+      const res = await createApp().request(path)
+      expect(res.status).toBe(401)
+      expect(res.headers.get('cache-control')).toBe('no-store')
+    }
+  )
 })

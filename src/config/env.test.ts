@@ -23,4 +23,8 @@ describe('server env config', () => {
       port: 3001,
     })
   })
+
+  it.each(['65536', '0', '-1', '3000.5'])('rejects invalid listening port %s', (PORT) => {
+    expect(() => getServerConfig({ PORT })).toThrow(/PORT/)
+  })
 })

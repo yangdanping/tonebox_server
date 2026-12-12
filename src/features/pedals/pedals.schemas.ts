@@ -1,7 +1,6 @@
 import { z } from 'zod'
 
-const POSTGRES_BIGINT_MAX = 9_223_372_036_854_775_807n
-const INVALID_PEDAL_ID_MESSAGE = 'id must be a positive PostgreSQL bigint'
+import { postgresId } from '../../http/query.js'
 
 const optionalSlug = (field: string) =>
   z
@@ -21,15 +20,4 @@ export const pedalFiltersQuerySchema = z.object({
     .optional(),
 })
 
-export const pedalIdParamSchema = z.object({
-  id: z.string().refine(
-    (value) => {
-      if (value.length > 19 || !/^[1-9]\d*$/.test(value)) {
-        return false
-      }
-
-      return BigInt(value) <= POSTGRES_BIGINT_MAX
-    },
-    { message: INVALID_PEDAL_ID_MESSAGE }
-  ),
-})
+export const pedalIdParamSchema = z.object({ id: postgresId })

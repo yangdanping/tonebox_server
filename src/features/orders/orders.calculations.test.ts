@@ -51,6 +51,13 @@ describe('order calculations', () => {
     ).toThrow('Rental start date cannot be in the past')
   })
 
+  it('rejects totals outside numeric(10,2) before inserting an order', () => {
+    expect(calculateOrderAmounts('99999999.98', '0.01', 1).totalDueAmount).toBe('99999999.99')
+    expect(() => calculateOrderAmounts('99999999.99', '0.01', 1)).toThrow(
+      expect.objectContaining({ code: 'INVALID_ORDER' })
+    )
+  })
+
   it('calculates authoritative subtotal, deposit, and total', () => {
     expect(calculateOrderAmounts('45.00', '600.00', 3)).toEqual({
       subtotalAmount: '135.00',

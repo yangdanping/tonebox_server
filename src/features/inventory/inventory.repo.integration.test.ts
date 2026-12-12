@@ -42,6 +42,9 @@ describeIntegration('PostgreSQL inventory repository', () => {
     }
 
     try {
+      const empty = (await repository.listPedalUnits()).find((group) => group.pedalId === pedalId)
+      expect(empty).toMatchObject({ isActive: false, units: [] })
+
       const insertedUnits = await pool.query<{
         id: string
         asset_tag: string
@@ -66,6 +69,10 @@ describeIntegration('PostgreSQL inventory repository', () => {
 
       const groups = await repository.listPedalUnits()
       const group = groups.find((item) => item.pedalId === pedalId)
+
+      const offset = groups.findIndex((item) => item.pedalId === pedalId)
+      const page = await repository.listPedalUnits({ limit: 1, offset })
+      expect(page).toEqual(groups.slice(offset, offset + 2))
 
       expect(group).toEqual({
         pedalId,

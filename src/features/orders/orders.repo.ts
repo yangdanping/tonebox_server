@@ -1,13 +1,17 @@
 import type { Pool, PoolClient } from 'pg'
 
 import { pool } from '../../db/pool.js'
+import { pageBounds, type Page } from '../../http/query.js'
+import { availableUnits } from '../inventory/availability.js'
 import { calculateOrderAmounts, validateRentalPeriod } from './orders.calculations.js'
 import { OrderDomainError } from './orders.errors.js'
 import type {
-  AdminOrderTransition,
   AdminOrderDetail,
+  AdminOrderSummary,
+  AdminOrderTransition,
   CreateOrderInput,
   CustomerOrderDetail,
+  CustomerOrderSummary,
   OrderAccessScope,
   OrderDetail,
   OrderEvent,
@@ -16,17 +20,10 @@ import type {
 import { getOrderTransition } from './orders.workflow.js'
 
 export interface OrdersRepository {
-  createOrder(
-    userId: string,
-    input: CreateOrderInput,
-    today: string
-  ): Promise<CustomerOrderDetail>
-  listCustomerOrders(userId: string): Promise<CustomerOrderDetail[]>
-  listAdminOrders(status: OrderStatus): Promise<AdminOrderDetail[]>
-  getOrderById(
-    orderId: string,
-    scope: OrderAccessScope
-  ): Promise<OrderDetail | null>
+  createOrder(userId: string, input: CreateOrderInput, today: string): Promise<CustomerOrderDetail>
+  listCustomerOrders(userId: string, page?: Page): Promise<CustomerOrderSummary[]>
+  listAdminOrders(status: OrderStatus, page?: Page): Promise<AdminOrderSummary[]>
+  getOrderById(orderId: string, scope: OrderAccessScope): Promise<OrderDetail | null>
   transitionOrderStatus(
     orderId: string,
     status: AdminOrderTransition,
@@ -44,32 +41,43 @@ type PedalSnapshotRow = {
   deposit_amount: string
 }
 
-type OrderRow = {
+type SummaryRow = {
   id: string
-  user_id: string
-  customer_display_name: string
   status: OrderStatus
   rental_start_date: string
   rental_end_date: string
   rental_days: string
-  subtotal_amount: string
-  deposit_amount: string
   total_due_amount: string
-  shipping_name: string
-  shipping_phone: string
-  shipping_address: string
-  created_at: Date | string
-  updated_at: Date | string
   pedal_id: string
   pedal_brand: string
   pedal_model: string
-  daily_rate: string
-  item_deposit_amount: string
-  quantity: string
+}
+
+type ShippingRow = {
+  customer_display_name: string
+  shipping_name: string
+  shipping_phone: string
+  shipping_address: string
+}
+
+type AllocationRow = {
   allocated_asset_tag: string | null
   allocated_serial_number: string | null
-  events: OrderEvent[]
 }
+
+type OrderRow = SummaryRow &
+  ShippingRow &
+  Partial<AllocationRow> & {
+    user_id: string
+    subtotal_amount: string
+    deposit_amount: string
+    created_at: Date
+    updated_at: Date
+    daily_rate: string
+    item_deposit_amount: string
+    quantity: string
+    events: OrderEvent[]
+  }
 
 type TransitionOrderRow = {
   status: OrderStatus
@@ -89,148 +97,101 @@ function toSafeInteger(value: string, field: string) {
   return parsed
 }
 
-function toIsoTimestamp(value: Date | string) {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString()
-}
+const summaryColumns = `
+  o.id::text as id, o.status,
+  to_char(o.rental_start_date, 'YYYY-MM-DD') as rental_start_date,
+  to_char(o.rental_end_date, 'YYYY-MM-DD') as rental_end_date,
+  o.rental_days::text as rental_days, o.total_due_amount::text as total_due_amount,
+  oi.pedal_id::text as pedal_id, oi.pedal_brand_snapshot as pedal_brand,
+  oi.pedal_model_snapshot as pedal_model`
 
-function mapOrder(row: OrderRow, includeAllocatedUnit: boolean): OrderDetail {
-  const order: CustomerOrderDetail = {
-    id: String(row.id),
-    userId: String(row.user_id),
-    customerDisplayName: row.customer_display_name,
+const shippingColumns = `
+  coalesce(up.display_name, u.username) as customer_display_name,
+  o.shipping_name, o.shipping_phone, o.shipping_address`
+
+const allocationColumns = `
+  pu.asset_tag as allocated_asset_tag, pu.serial_number as allocated_serial_number`
+
+const orderTables = 'from orders o join order_items oi on oi.order_id = o.id'
+const userJoins = `
+  join users u on u.id = o.user_id
+  left join user_profiles up on up.user_id = u.id`
+const allocationJoins = `
+  left join order_item_allocations a on a.order_item_id = oi.id
+  left join pedal_units pu on pu.id = a.pedal_unit_id`
+const orderPage = 'order by o.created_at desc, o.id desc limit $2 offset $3'
+
+function summary(row: SummaryRow): CustomerOrderSummary {
+  return {
+    id: row.id,
     status: row.status,
     rentalStartDate: row.rental_start_date,
     rentalEndDate: row.rental_end_date,
     rentalDays: toSafeInteger(row.rental_days, 'rental_days'),
-    subtotalAmount: row.subtotal_amount,
-    depositAmount: row.deposit_amount,
     totalDueAmount: row.total_due_amount,
+    item: { pedalId: row.pedal_id, brand: row.pedal_brand, model: row.pedal_model },
+  }
+}
+
+function shipping(row: ShippingRow) {
+  return {
+    customerDisplayName: row.customer_display_name,
     shippingName: row.shipping_name,
     shippingPhone: row.shipping_phone,
     shippingAddress: row.shipping_address,
-    createdAt: toIsoTimestamp(row.created_at),
-    updatedAt: toIsoTimestamp(row.updated_at),
+  }
+}
+
+function allocation(row: Partial<AllocationRow>) {
+  return row.allocated_asset_tag
+    ? { assetTag: row.allocated_asset_tag, serialNumber: row.allocated_serial_number ?? null }
+    : null
+}
+
+async function loadOrder(database: Queryable, id: string, scope: OrderAccessScope) {
+  const admin = scope.kind === 'admin'
+  const result = await database.query<OrderRow>(
+    `select ${summaryColumns}, ${shippingColumns},
+       ${admin ? allocationColumns + ',' : ''}
+       o.user_id::text as user_id, o.created_at, o.updated_at,
+       o.subtotal_amount::text as subtotal_amount, o.deposit_amount::text as deposit_amount,
+       oi.daily_rate_snapshot::text as daily_rate, oi.deposit_snapshot::text as item_deposit_amount,
+       oi.quantity::text as quantity,
+       coalesce((
+         select json_agg(json_build_object(
+           'id', oe.id::text, 'type', oe.event_type, 'title', oe.title,
+           'description', oe.description, 'createdAt', oe.created_at
+         ) order by oe.created_at, oe.id)
+         from order_events oe where oe.order_id = o.id
+       ), '[]'::json) as events
+     ${orderTables} ${userJoins} ${admin ? allocationJoins : ''}
+     where o.id = $1 ${admin ? '' : 'and o.user_id = $2'}`,
+    admin ? [id] : [id, scope.userId]
+  )
+  const row = result.rows[0]
+  if (!row) return null
+
+  const base = summary(row)
+  const detail: CustomerOrderDetail = {
+    ...base,
+    ...shipping(row),
+    userId: row.user_id,
+    subtotalAmount: row.subtotal_amount,
+    depositAmount: row.deposit_amount,
+    createdAt: row.created_at.toISOString(),
+    updatedAt: row.updated_at.toISOString(),
     item: {
-      pedalId: String(row.pedal_id),
-      brand: row.pedal_brand,
-      model: row.pedal_model,
+      ...base.item,
       dailyRate: row.daily_rate,
       depositAmount: row.item_deposit_amount,
       quantity: toSafeInteger(row.quantity, 'quantity'),
     },
     events: row.events.map((event) => ({
       ...event,
-      id: String(event.id),
-      createdAt: toIsoTimestamp(event.createdAt),
+      createdAt: new Date(event.createdAt).toISOString(),
     })),
   }
-
-  if (!includeAllocatedUnit) {
-    return order
-  }
-
-  return {
-    ...order,
-    allocatedUnit: row.allocated_asset_tag
-      ? {
-          assetTag: row.allocated_asset_tag,
-          serialNumber: row.allocated_serial_number,
-        }
-      : null,
-  }
-}
-
-function orderSelect(whereClause: string, includeAllocatedUnit: boolean) {
-  const allocationSelect = includeAllocatedUnit
-    ? `pu.asset_tag as allocated_asset_tag,
-       pu.serial_number as allocated_serial_number`
-    : `null::text as allocated_asset_tag,
-       null::text as allocated_serial_number`
-  const allocationJoins = includeAllocatedUnit
-    ? `left join order_item_allocations oia on oia.order_item_id = oi.id
-       left join pedal_units pu on pu.id = oia.pedal_unit_id`
-    : ''
-
-  return `
-    select
-      o.id::text as id,
-      o.user_id::text as user_id,
-      coalesce(up.display_name, u.username) as customer_display_name,
-      o.status,
-      to_char(o.rental_start_date, 'YYYY-MM-DD') as rental_start_date,
-      to_char(o.rental_end_date, 'YYYY-MM-DD') as rental_end_date,
-      o.rental_days::text as rental_days,
-      o.subtotal_amount::text as subtotal_amount,
-      o.deposit_amount::text as deposit_amount,
-      o.total_due_amount::text as total_due_amount,
-      o.shipping_name,
-      o.shipping_phone,
-      o.shipping_address,
-      o.created_at,
-      o.updated_at,
-      oi.pedal_id::text as pedal_id,
-      oi.pedal_brand_snapshot as pedal_brand,
-      oi.pedal_model_snapshot as pedal_model,
-      oi.daily_rate_snapshot::text as daily_rate,
-      oi.deposit_snapshot::text as item_deposit_amount,
-      oi.quantity::text as quantity,
-      ${allocationSelect},
-      coalesce(
-        (
-          select jsonb_agg(
-            jsonb_build_object(
-              'id', oe.id::text,
-              'type', oe.event_type,
-              'title', oe.title,
-              'description', oe.description,
-              'createdAt', oe.created_at
-            ) order by oe.created_at, oe.id
-          )
-          from order_events oe
-          where oe.order_id = o.id
-        ),
-        '[]'::jsonb
-      ) as events
-    from orders o
-    join users u on u.id = o.user_id
-    left join user_profiles up on up.user_id = u.id
-    join order_items oi on oi.order_id = o.id
-    ${allocationJoins}
-    where ${whereClause}
-  `
-}
-
-function queryOrders(
-  database: Queryable,
-  whereClause: string,
-  values: unknown[],
-  includeAllocatedUnit: true
-): Promise<AdminOrderDetail[]>
-function queryOrders(
-  database: Queryable,
-  whereClause: string,
-  values: unknown[],
-  includeAllocatedUnit: false
-): Promise<CustomerOrderDetail[]>
-function queryOrders(
-  database: Queryable,
-  whereClause: string,
-  values: unknown[],
-  includeAllocatedUnit: boolean
-): Promise<OrderDetail[]>
-async function queryOrders(
-  database: Queryable,
-  whereClause: string,
-  values: unknown[],
-  includeAllocatedUnit: boolean
-) {
-  const result = await database.query<OrderRow>(
-    `${orderSelect(whereClause, includeAllocatedUnit)}
-     order by o.created_at desc, o.id desc`,
-    values
-  )
-
-  return result.rows.map((row) => mapOrder(row, includeAllocatedUnit))
+  return admin ? { ...detail, allocatedUnit: allocation(row) } : detail
 }
 
 export function createPostgresOrdersRepository(database: Pool = pool): OrdersRepository {
@@ -320,14 +281,14 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
            ) values ($1, 'order_created', 'Rental request submitted', '', $2)`,
           [orderId, userId]
         )
-        const created = await queryOrders(client, 'o.id = $1', [orderId], false)
+        const created = await loadOrder(client, orderId, { kind: 'customer', userId })
 
-        if (!created[0]) {
+        if (!created) {
           throw new Error('Created order could not be loaded')
         }
 
         await client.query('commit')
-        return created[0]
+        return created
       } catch (error) {
         await client.query('rollback')
         throw error
@@ -336,31 +297,30 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
       }
     },
 
-    listCustomerOrders(userId) {
-      return queryOrders(database, 'o.user_id = $1', [userId], false)
-    },
-
-    listAdminOrders(status) {
-      return queryOrders(database, 'o.status = $1', [status], true)
-    },
-
-    async getOrderById(orderId, scope) {
-      const values: unknown[] = [orderId]
-      let whereClause = 'o.id = $1'
-
-      if (scope.kind === 'customer') {
-        values.push(scope.userId)
-        whereClause += ' and o.user_id = $2'
-      }
-
-      const orders = await queryOrders(
-        database,
-        whereClause,
-        values,
-        scope.kind === 'admin'
+    async listCustomerOrders(userId, page) {
+      const result = await database.query<SummaryRow>(
+        `select ${summaryColumns} ${orderTables} where o.user_id = $1 ${orderPage}`,
+        [userId, ...pageBounds(page)]
       )
+      return result.rows.map(summary)
+    },
 
-      return orders[0] ?? null
+    async listAdminOrders(status, page) {
+      const result = await database.query<SummaryRow & ShippingRow & AllocationRow>(
+        `select ${summaryColumns}, ${shippingColumns}, ${allocationColumns}
+         ${orderTables} ${userJoins} ${allocationJoins}
+         where o.status = $1 ${orderPage}`,
+        [status, ...pageBounds(page)]
+      )
+      return result.rows.map((row) => ({
+        ...summary(row),
+        ...shipping(row),
+        allocatedUnit: allocation(row),
+      }))
+    },
+
+    getOrderById(orderId, scope) {
+      return loadOrder(database, orderId, scope)
     },
 
     async transitionOrderStatus(orderId, status, adminUserId) {
@@ -410,34 +370,9 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
           }
 
           const unitResult = await client.query<{ id: string }>(
-            `select pu.id::text as id
-             from pedal_units pu
-             where pu.pedal_id = $1
-               and pu.status = 'available'
-               and not exists (
-                 select 1
-                 from order_item_allocations existing_allocation
-                 join order_items allocated_item
-                   on allocated_item.id = existing_allocation.order_item_id
-                 join orders allocated_order
-                   on allocated_order.id = allocated_item.order_id
-                 where existing_allocation.pedal_unit_id = pu.id
-                   and allocated_order.status = any($2::text[])
-                   and daterange(
-                     allocated_order.rental_start_date,
-                     allocated_order.rental_end_date,
-                     '[]'
-                   ) && daterange($3::date, $4::date, '[]')
-               )
-             order by pu.id
-             limit 1
-             for update of pu`,
-            [
-              order.pedal_id,
-              ['confirmed', 'packing', 'shipped', 'delivered'],
-              order.rental_start_date,
-              order.rental_end_date,
-            ]
+            `select pu.id::text as id ${availableUnits}
+             order by pu.id limit 1 for update of pu`,
+            [order.pedal_id, order.rental_start_date, order.rental_end_date]
           )
           const unit = unitResult.rows[0]
 
@@ -473,14 +408,14 @@ export function createPostgresOrdersRepository(database: Pool = pool): OrdersRep
             adminUserId,
           ]
         )
-        const transitioned = await queryOrders(client, 'o.id = $1', [orderId], true)
+        const transitioned = await loadOrder(client, orderId, { kind: 'admin' })
 
-        if (!transitioned[0]) {
+        if (!transitioned || !('allocatedUnit' in transitioned)) {
           throw new Error('Transitioned order could not be loaded')
         }
 
         await client.query('commit')
-        return transitioned[0]
+        return transitioned
       } catch (error) {
         await client.query('rollback')
         throw error

@@ -19,7 +19,6 @@ type SeedPedal = {
   imageLicense?: string
   imageLicenseUrl?: string
   imageSourceUrl?: string
-  audioPreset: Record<string, unknown>
   visualConfig: Record<string, unknown>
   toneTagSlugs: string[]
 }
@@ -55,7 +54,6 @@ const pedals: SeedPedal[] = [
     depositAmount: '600.00',
     unitCount: 2,
     imageAlt: 'EarthQuaker Devices Dispatch Master pedal',
-    audioPreset: { family: 'delay', mix: 0.58, feedback: 0.42, timeMs: 480, tone: 0.64 },
     visualConfig: { accentColor: '#7187ff' },
     toneTagSlugs: ['wash', 'wide', 'warm'],
   },
@@ -75,7 +73,6 @@ const pedals: SeedPedal[] = [
     imageLicense: 'CC BY-SA 4.0',
     imageLicenseUrl: 'https://creativecommons.org/licenses/by-sa/4.0/',
     imageSourceUrl: 'https://commons.wikimedia.org/wiki/File:BOSS_Blues_Driver_BD-2.jpg',
-    audioPreset: { family: 'drive', drive: 0.38, tone: 0.58, output: 0.72 },
     visualConfig: { accentColor: '#2563eb', mediaFit: 'contain', mediaPosition: 'center' },
     toneTagSlugs: ['warm', 'punchy', 'bright'],
   },
@@ -89,7 +86,6 @@ const pedals: SeedPedal[] = [
     depositAmount: '520.00',
     unitCount: 2,
     imageAlt: 'Boss RV-6 compact reverb pedal',
-    audioPreset: { family: 'reverb', mix: 0.5, decay: 0.68, preDelayMs: 34, shimmer: 0.28 },
     visualConfig: { accentColor: '#111827' },
     toneTagSlugs: ['wash', 'wide', 'bright'],
   },
@@ -109,7 +105,6 @@ const pedals: SeedPedal[] = [
     imageLicense: 'CC BY-SA 4.0',
     imageLicenseUrl: 'https://creativecommons.org/licenses/by-sa/4.0/',
     imageSourceUrl: 'https://commons.wikimedia.org/wiki/File:Electro_Harmonix_Big_Muff_(cropped).jpg',
-    audioPreset: { family: 'drive', drive: 0.82, tone: 0.48, sustain: 0.9 },
     visualConfig: { accentColor: '#dc2626', mediaFit: 'cover', mediaPosition: 'center' },
     toneTagSlugs: ['grainy', 'sustain', 'wash'],
   },
@@ -123,7 +118,6 @@ const pedals: SeedPedal[] = [
     depositAmount: '900.00',
     unitCount: 1,
     imageAlt: 'Strymon blueSky reverb pedal',
-    audioPreset: { family: 'reverb', mix: 0.52, decay: 0.74, preDelayMs: 42, shimmer: 0.22 },
     visualConfig: { accentColor: '#93c5fd' },
     toneTagSlugs: ['wide', 'bright', 'wash'],
   },
@@ -137,7 +131,6 @@ const pedals: SeedPedal[] = [
     depositAmount: '360.00',
     unitCount: 2,
     imageAlt: 'MXR Carbon Copy analog delay pedal',
-    audioPreset: { family: 'delay', mix: 0.36, feedback: 0.28, timeMs: 165, modulation: 0.18 },
     visualConfig: { accentColor: '#166534' },
     toneTagSlugs: ['slapback', 'warm', 'punchy'],
   },
@@ -156,8 +149,8 @@ const pedals: SeedPedal[] = [
     imageCredit: 'Guitar Chalk',
     imageLicense: 'CC BY 2.0',
     imageLicenseUrl: 'https://creativecommons.org/licenses/by/2.0/',
-    imageSourceUrl: 'https://commons.wikimedia.org/wiki/File:Walrus_Audio_Julia_Analog_Chorus_and_Vibrato_Pedal.jpg',
-    audioPreset: { family: 'modulation', rate: 0.34, depth: 0.62, lag: 0.48, mix: 0.5 },
+    imageSourceUrl:
+      'https://commons.wikimedia.org/wiki/File:Walrus_Audio_Julia_Analog_Chorus_and_Vibrato_Pedal.jpg',
     visualConfig: { accentColor: '#14b8a6', mediaFit: 'cover', mediaPosition: 'center' },
     toneTagSlugs: ['wide', 'warm', 'bright'],
   },
@@ -178,7 +171,6 @@ const pedals: SeedPedal[] = [
     imageLicenseUrl: 'https://favpng.com/txt_terms',
     imageSourceUrl:
       'https://favpng.com/png_view/voyager-effects-processors-pedals-distortion-preamplifier-sound-delay-png/xC50Q9d1',
-    audioPreset: { family: 'drive', drive: 0.46, tone: 0.54, output: 0.72 },
     visualConfig: { accentColor: '#b8e6ba', mediaFit: 'contain', mediaPosition: 'center' },
     toneTagSlugs: ['warm', 'bright', 'punchy'],
   },
@@ -199,7 +191,6 @@ const pedals: SeedPedal[] = [
     imageLicenseUrl: 'https://favpng.com/txt_terms',
     imageSourceUrl:
       'https://favpng.com/png_view/guitar-electronic-tuner-effects-processors-pedals-boss-tu-3-chromatic-tuner-boss-corporation-pedalboard-png/fdkdNU3y',
-    audioPreset: { family: 'utility', mode: 'chromatic', referencePitchHz: 440, bypass: 'buffered' },
     visualConfig: { accentColor: '#f04b32', mediaFit: 'contain', mediaPosition: 'center' },
     toneTagSlugs: [],
   },
@@ -256,12 +247,11 @@ async function seedPedals(client: PoolClient) {
          image_license,
          image_license_url,
          image_source_url,
-         audio_preset,
          visual_config
        )
        values (
          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-         $11, $12, $13, $14, $15::jsonb, $16::jsonb
+         $11, $12, $13, $14, $15::jsonb
        )
        on conflict (slug) do update set
          type_id = excluded.type_id,
@@ -277,7 +267,6 @@ async function seedPedals(client: PoolClient) {
          image_license = excluded.image_license,
          image_license_url = excluded.image_license_url,
          image_source_url = excluded.image_source_url,
-         audio_preset = excluded.audio_preset,
          visual_config = excluded.visual_config,
          is_active = true
        returning id`,
@@ -296,40 +285,30 @@ async function seedPedals(client: PoolClient) {
         pedal.imageLicense ?? null,
         pedal.imageLicenseUrl ?? null,
         pedal.imageSourceUrl ?? null,
-        JSON.stringify(pedal.audioPreset),
         JSON.stringify(pedal.visualConfig),
       ]
     )
 
     const pedalId = pedalResult.rows[0].id
 
-    for (let unitNumber = 1; unitNumber <= pedal.unitCount; unitNumber += 1) {
-      const assetTag = `TB-P${String(pedalId).padStart(6, '0')}-U${String(unitNumber).padStart(3, '0')}`
-
-      await client.query(
-        `insert into pedal_units (pedal_id, asset_tag, status)
-         values ($1, $2, 'available')
-         on conflict do nothing`,
-        [pedalId, assetTag]
-      )
-    }
-
+    const assetTags = Array.from(
+      { length: pedal.unitCount },
+      (_, i) => `TB-P${pedalId.padStart(6, '0')}-U${String(i + 1).padStart(3, '0')}`
+    )
+    await client.query(
+      `insert into pedal_units (pedal_id, asset_tag)
+       select $1, tag from unnest($2::text[]) as tags(tag)
+       on conflict do nothing`,
+      [pedalId, assetTags]
+    )
     await client.query('delete from pedal_tone_tags where pedal_id = $1', [pedalId])
-
-    for (const toneTagSlug of pedal.toneTagSlugs) {
-      const toneTagResult = await client.query<{ id: string }>('select id from tone_tags where slug = $1', [toneTagSlug])
-      const toneTagId = toneTagResult.rows[0]?.id
-
-      if (!toneTagId) {
-        throw new Error(`Missing tone tag ${toneTagSlug}`)
-      }
-
-      await client.query(
-        `insert into pedal_tone_tags (pedal_id, tone_tag_id)
-         values ($1, $2)
-         on conflict do nothing`,
-        [pedalId, toneTagId]
-      )
+    const inserted = await client.query(
+      `insert into pedal_tone_tags (pedal_id, tone_tag_id)
+       select $1, id from tone_tags where slug = any($2::text[])`,
+      [pedalId, pedal.toneTagSlugs]
+    )
+    if (inserted.rowCount !== pedal.toneTagSlugs.length) {
+      throw new Error(`Missing or duplicate tone tag for ${pedal.slug}`)
     }
   }
 }

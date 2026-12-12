@@ -26,7 +26,7 @@ NODE_ENV=development
 SEED_USER_PASSWORD=至少十二个字符
 ```
 
-`CORS_ORIGIN` 可以是逗号分隔的精确 origin allowlist。使用 cookie 的浏览器请求必须命中其中一个地址；不要配置任意来源通配。
+`CORS_ORIGIN` 可以是逗号分隔的精确 origin allowlist。服务端会忽略通配符 `*`。会话、订单和运营接口使用 `Cache-Control: no-store`。
 
 ## 快速启动
 
@@ -87,9 +87,14 @@ pnpm db:migrate
 | GET    | `/health`      | 服务健康状态                                       |
 | GET    | `/pedals`      | 目录；支持 `type`、`toneTag`、`q`、`availableOnly` |
 | GET    | `/pedals/:id`  | active 商品详情，允许库存为 0                      |
+| GET    | `/pedals/:id/availability` | 查询指定租期内可分配的单件数 |
 | GET    | `/pedal-types` | 效果器类型                                         |
 | GET    | `/tone-tags`   | 音色标签                                           |
 | POST   | `/auth/login`  | 用户名和密码登录                                   |
+
+目录的 `q` 按字面匹配品牌、型号、描述、类型和音色标签，也支持“延迟”“过载”“合唱”等中文关键词。`%` 和 `_` 按普通字符处理。中文关键词维护在 `src/features/pedals/catalog-search.ts`。目录和详情已移除 `audioPreset`，现有数据库记录保留。仅限本地演示的参考图只在 development 返回，其他环境显示为待补图。
+
+`GET /pedals/:id/availability?rentalStartDate=2027-01-12&rentalEndDate=2027-01-14` 返回查询当时的数量，如 `{"data":{"availableCount":1}}`。使用上海日期，起止日均计入。开始日在今天之前、结束日早于开始日或日期无效时返回 400。型号不存在或停用时返回 404。型号启用但无可分配单件时返回 0。查询与确认使用相同的冲突规则，只有确认时才实际分配。
 
 ### 开发接口
 
@@ -109,7 +114,7 @@ pnpm db:migrate
 | Method | Path          | 说明                                                  |
 | ------ | ------------- | ----------------------------------------------------- |
 | POST   | `/orders`     | 创建单型号、数量 1 的 `pending` 申请                  |
-| GET    | `/orders`     | 当前 customer 的订单                                  |
+| GET    | `/orders`     | 当前租客的订单摘要 |
 | GET    | `/orders/:id` | owner customer 的订单详情；admin 可查看并获得分配单件 |
 
 ### Admin 接口
@@ -120,7 +125,17 @@ pnpm db:migrate
 | GET    | `/admin/pedal-units`            | 按型号只读查看全部实际单件；包含 inactive 型号，不包含 customer/订单信息             |
 | PATCH  | `/admin/orders/:id/status`     | 接受 `confirmed`、`cancelled`、`packing`、`shipped`、`delivered` 或 `returned` 目标 |
 
-业务成功响应使用：
+### 列表与分页
+
+租客订单列表只返回订单号、状态、租期、天数、总额和型号信息。运营队列保留客户、收件和分配信息。两份列表都省去时间线，完整记录由 `GET /orders/:id` 提供。库存按型号分组，没有单件的型号返回 `units: []`。
+
+`GET /orders`、`GET /admin/orders` 和 `GET /admin/pedal-units` 均可按页获取。省略分页参数时仍返回所有匹配记录。指定 `limit` 时范围为 1 至 100，可选的 `offset` 从 0 开始。库存按型号分页，同一型号的单件保持在一起。订单按创建时间、订单号倒序排列。
+
+例如 `GET /admin/orders?status=pending&limit=20&offset=0` 在 `data` 同级返回 `pagination`，其中包含 `limit`、`offset` 和 `nextOffset`。将 `nextOffset` 作为下一次请求的 `offset`，它为 `null` 时已到末页。
+
+### 响应格式
+
+普通成功响应使用以下结构。
 
 ```json
 {
@@ -192,10 +207,10 @@ src/
 ├── config/                环境和服务器配置
 ├── db/                    pool、migration、seed、SQL migrations
 ├── features/auth/         登录、session 和用户仓储
-├── features/inventory/    admin-only 单件只读查询
+├── features/inventory/    单件只读查询和租期可用性规则
 ├── features/pedals/       catalog schema、route、repository
 ├── features/orders/       日期金额规则、route、订单事务
-├── http/api-response.ts   JSON envelope
+├── http/                  响应、参数校验和分页
 └── middleware/            auth 和全局错误边界
 ```
 
@@ -209,10 +224,10 @@ feature route 通过 repository interface 接收依赖。快速 route 测试使�
 pnpm test
 ```
 
-真实 PostgreSQL migration、catalog 和订单集成测试：
+集成测试会创建并清理测试数据。请在已应用 001–005 迁移并导入样例数据的独立 PostgreSQL 测试库执行。下面的命令在未设置 `TEST_DATABASE_URL` 时停止，避免意外使用开发库。
 
 ```bash
-pnpm test:integration
+DATABASE_URL="${TEST_DATABASE_URL:?请指定独立测试库}" pnpm test:integration
 ```
 
 类型检查和生产依赖审计：

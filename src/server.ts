@@ -1,12 +1,9 @@
 import { serve } from '@hono/node-server'
 
-import { createApp } from './app.js'
-import { getServerConfig, loadRuntimeEnv } from './config/env.js'
-
-loadRuntimeEnv()
+import { app } from './app.js'
+import { getServerConfig } from './config/env.js'
 
 const { host, port } = getServerConfig()
-const app = createApp()
 
 const server = serve({ fetch: app.fetch, hostname: host, port }, () => {
   console.log(`ToneBox API listening on http://${host}:${port}`)

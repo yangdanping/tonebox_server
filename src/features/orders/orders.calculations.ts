@@ -1,3 +1,7 @@
+import { OrderDomainError } from './orders.errors.js'
+
+// Monetary columns are numeric(10, 2).
+const MAX_AMOUNT_CENTS = 9_999_999_999n
 const MILLISECONDS_PER_DAY = 24 * 60 * 60 * 1000
 const CANONICAL_MONEY = /^\d+\.\d{2}$/
 
@@ -84,10 +88,14 @@ export function calculateOrderAmounts(dailyRate: string, depositAmount: string, 
 
   const depositCents = parseMoneyToCents(depositAmount)
   const subtotalCents = parseMoneyToCents(dailyRate) * BigInt(rentalDays)
+  const totalCents = subtotalCents + depositCents
+  if (totalCents > MAX_AMOUNT_CENTS) {
+    throw new OrderDomainError('INVALID_ORDER', 'Order total exceeds the supported amount')
+  }
 
   return {
     subtotalAmount: formatMoneyFromCents(subtotalCents),
     depositAmount: formatMoneyFromCents(depositCents),
-    totalDueAmount: formatMoneyFromCents(subtotalCents + depositCents),
+    totalDueAmount: formatMoneyFromCents(totalCents),
   }
 }

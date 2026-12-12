@@ -118,4 +118,16 @@ describe('inventory routes', () => {
     expect(inventoryRepository.listPedalUnits).toHaveBeenCalledOnce()
     await expect(response.json()).resolves.toEqual({ data: groups })
   })
+
+  it('paginates whole model groups and reports the next offset', async () => {
+    const inventoryRepository = createInventoryRepository()
+    vi.mocked(inventoryRepository.listPedalUnits).mockResolvedValue([...groups, ...groups])
+    const app = createApp({ authRepository: createAuthRepository(admin), inventoryRepository })
+    const res = await app.request('/admin/pedal-units?limit=1&offset=2', sessionRequest)
+    expect(inventoryRepository.listPedalUnits).toHaveBeenCalledWith({ limit: 1, offset: 2 })
+    expect(await res.json()).toEqual({
+      data: [groups[0]],
+      pagination: { limit: 1, offset: 2, nextOffset: 3 },
+    })
+  })
 })

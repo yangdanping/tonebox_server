@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs'
 import { zValidator } from '@hono/zod-validator'
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 
 import { ApiResponse } from '../../http/api-response.js'
@@ -14,7 +14,7 @@ import {
   hashSessionToken,
   SESSION_COOKIE_NAME,
 } from './auth.session.js'
-import type { AuthEnv } from './auth.types.js'
+import type { AuthEnv, LoginUser } from './auth.types.js'
 
 type CreateAuthRoutesOptions = {
   repository: AuthRepository
@@ -52,7 +52,12 @@ export function createAuthRoutes({ repository, now, nodeEnv }: CreateAuthRoutesO
   const routes = new Hono<AuthEnv>()
   const authenticate = requireUser({ repository, now })
   const cookieOptions = getSessionCookieOptions(nodeEnv)
-  const runtimeNodeEnv = nodeEnv ?? process.env.NODE_ENV
+  async function signIn(c: Context<AuthEnv>, { id, username, displayName, role }: LoginUser) {
+    const token = createSessionToken()
+    await repository.createSession(id, hashSessionToken(token), getSessionExpiresAt(now()))
+    setCookie(c, SESSION_COOKIE_NAME, token, cookieOptions)
+    return c.json(ApiResponse.success({ id, username, displayName, role }), 200)
+  }
 
   return routes
     .post('/auth/login', validateLogin, async (c) => {
@@ -66,19 +71,12 @@ export function createAuthRoutes({ repository, now, nodeEnv }: CreateAuthRoutesO
         return c.json(ApiResponse.error('INVALID_CREDENTIALS', 'Invalid username or password'), 401)
       }
 
-      const token = createSessionToken()
-      const issuedAt = now()
-      await repository.createSession(loginUser.id, hashSessionToken(token), getSessionExpiresAt(issuedAt))
-      setCookie(c, SESSION_COOKIE_NAME, token, cookieOptions)
-
-      const { passwordHash: _passwordHash, ...safeUser } = loginUser
-
-      return c.json(ApiResponse.success(safeUser), 200)
+      return signIn(c, loginUser)
     })
     .post(
       '/auth/dev-login',
       async (c, next) => {
-        if (runtimeNodeEnv !== 'development') {
+        if (nodeEnv !== 'development') {
           return c.notFound()
         }
 
@@ -99,18 +97,7 @@ export function createAuthRoutes({ repository, now, nodeEnv }: CreateAuthRoutesO
           )
         }
 
-        const token = createSessionToken()
-        const issuedAt = now()
-        await repository.createSession(
-          loginUser.id,
-          hashSessionToken(token),
-          getSessionExpiresAt(issuedAt)
-        )
-        setCookie(c, SESSION_COOKIE_NAME, token, cookieOptions)
-
-        const { passwordHash: _passwordHash, ...safeUser } = loginUser
-
-        return c.json(ApiResponse.success(safeUser), 200)
+        return signIn(c, loginUser)
       }
     )
     .get('/auth/me', authenticate, (c) => c.json(ApiResponse.success(c.get('authUser')), 200))

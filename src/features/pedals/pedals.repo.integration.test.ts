@@ -21,8 +21,12 @@ describeIntegration('PostgreSQL pedals repository', () => {
     expect(pedals.every((pedal) => typeof pedal.dailyRate === 'string')).toBe(true)
     expect(pedals.every((pedal) => typeof pedal.depositAmount === 'string')).toBe(true)
     expect(pedals.every((pedal) => Number.isSafeInteger(pedal.stockCount))).toBe(true)
-    expect(pedals.every((pedal) => !Array.isArray(pedal.audioPreset) && typeof pedal.audioPreset === 'object')).toBe(true)
-    expect(pedals.every((pedal) => !Array.isArray(pedal.visualConfig) && typeof pedal.visualConfig === 'object')).toBe(true)
+    expect(pedals.every((pedal) => !('audioPreset' in pedal))).toBe(true)
+    expect(
+      pedals.every(
+        (pedal) => !Array.isArray(pedal.visualConfig) && typeof pedal.visualConfig === 'object'
+      )
+    ).toBe(true)
     expect(bluesDriver).toMatchObject({
       assetSource: 'reference_photo',
       imageUrl: '/images/pedals/boss-bd-2-blues-driver.jpg',
@@ -39,7 +43,19 @@ describeIntegration('PostgreSQL pedals repository', () => {
     const tuner = pedals.find((pedal) => pedal.slug === 'boss-tu-3-chromatic-tuner')
     const pedalTypes = await repository.listPedalTypes()
 
-    expect(pedals).toHaveLength(9)
+    expect(pedals.map((pedal) => pedal.slug)).toEqual(
+      expect.arrayContaining([
+        'earthquaker-dispatch-master',
+        'boss-bd-2-blues-driver',
+        'boss-rv-6',
+        'electro-harmonix-big-muff-pi',
+        'strymon-blue-sky',
+        'mxr-carbon-copy',
+        'walrus-julia',
+        'walrus-audio-voyager',
+        'boss-tu-3-chromatic-tuner',
+      ])
+    )
     expect(voyager).toMatchObject({
       brand: 'Walrus Audio',
       model: 'Voyager',
@@ -210,8 +226,32 @@ describeIntegration('PostgreSQL pedals repository', () => {
       })
 
       expect(available).toEqual([])
+      const count = () => repository.getAvailableCount(pedalId, '2099-01-01', '2099-01-02')
+      expect(await count()).toBe(0)
+      await pool.query('update pedals set is_active = false where id = $1', [pedalId])
+      expect(await count()).toBeNull()
     } finally {
       await pool.query('delete from pedals where id = $1', [pedalId])
+    }
+  })
+
+  it.each([
+    ['延迟', 'Carbon Copy'],
+    ['过载', 'BD-2 Blues Driver'],
+    ['合唱', 'Julia'],
+    ['明亮', 'blueSky'],
+    ['氛围尾音', 'Dispatch Master'],
+    ['tuner', 'TU-3 Chromatic Tuner'],
+  ])('matches localized descriptions, types and tags for %s', async (q, model) => {
+    const matches = await repository.listPedals({ q, availableOnly: true })
+    expect(matches.map((pedal) => pedal.model)).toContain(model)
+  })
+
+  it('combines translated search with filters and treats wildcard characters as text', async () => {
+    const matches = await repository.listPedals({ q: '延迟', toneTag: 'wash', type: 'delay' })
+    expect(matches.map((pedal) => pedal.model)).toEqual(['Dispatch Master'])
+    for (const q of ['Dis%Master', 'B_ss', '%_']) {
+      expect(await repository.listPedals({ q })).toEqual([])
     }
   })
 })

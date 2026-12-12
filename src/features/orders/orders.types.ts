@@ -1,17 +1,10 @@
 import type { z } from 'zod'
 
-import type { createOrderSchema } from './orders.schemas.js'
+import type { createOrderSchema, orderStatus } from './orders.schemas.js'
 
 export type CreateOrderInput = z.infer<typeof createOrderSchema>
 
-export type OrderStatus =
-  | 'pending'
-  | 'confirmed'
-  | 'packing'
-  | 'shipped'
-  | 'delivered'
-  | 'returned'
-  | 'cancelled'
+export type OrderStatus = z.infer<typeof orderStatus>
 
 export type AdminOrderTransition = Exclude<OrderStatus, 'pending'>
 
@@ -66,3 +59,14 @@ export type AdminOrderDetail = OrderDetailBase & {
 }
 
 export type OrderDetail = CustomerOrderDetail | AdminOrderDetail
+
+export type CustomerOrderSummary = Pick<
+  OrderDetailBase,
+  'id' | 'status' | 'rentalStartDate' | 'rentalEndDate' | 'rentalDays' | 'totalDueAmount'
+> & { item: Pick<OrderDetailBase['item'], 'pedalId' | 'brand' | 'model'> }
+
+export type AdminOrderSummary = CustomerOrderSummary &
+  Pick<
+    AdminOrderDetail,
+    'customerDisplayName' | 'shippingName' | 'shippingPhone' | 'shippingAddress' | 'allocatedUnit'
+  >

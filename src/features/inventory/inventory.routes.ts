@@ -1,9 +1,9 @@
 import { Hono } from 'hono'
 
+import { listResponse, pageQuery, readPage, validateQuery } from '../../http/query.js'
+import { requireRole, requireUser } from '../../middleware/auth.js'
 import type { AuthRepository } from '../auth/auth.repo.js'
 import type { AuthEnv } from '../auth/auth.types.js'
-import { ApiResponse } from '../../http/api-response.js'
-import { requireRole, requireUser } from '../../middleware/auth.js'
 import type { InventoryRepository } from './inventory.repo.js'
 
 type CreateInventoryRoutesOptions = {
@@ -23,10 +23,12 @@ export function createInventoryRoutes({
     '/admin/pedal-units',
     requireUser({ repository: authRepository, now }),
     requireRole('admin'),
+    validateQuery(pageQuery),
     async (c) => {
-      const groups = await inventoryRepository.listPedalUnits()
+      const page = readPage(c.req.valid('query'))
+      const groups = await inventoryRepository.listPedalUnits(page)
 
-      return c.json(ApiResponse.success(groups), 200)
+      return c.json(listResponse(groups, page), 200)
     }
   )
 }

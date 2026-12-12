@@ -29,7 +29,6 @@ export type Pedal = {
   imageLicense: string | null
   imageLicenseUrl: string | null
   imageSourceUrl: string | null
-  audioPreset: Record<string, unknown>
   visualConfig: Record<string, unknown>
   isActive: boolean
   type: PedalType

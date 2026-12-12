@@ -5,7 +5,7 @@ import type { AuthRepository } from '../auth/auth.repo.js'
 import type { AuthUser } from '../auth/auth.types.js'
 import { OrderDomainError } from './orders.errors.js'
 import type { OrdersRepository } from './orders.repo.js'
-import type { OrderDetail } from './orders.types.js'
+import type { AdminOrderSummary, CustomerOrderSummary, OrderDetail } from './orders.types.js'
 
 const now = new Date('2026-08-05T05:00:00.000Z')
 const customer: AuthUser = {
@@ -62,6 +62,23 @@ const order: OrderDetail = {
     },
   ],
 }
+const summary: CustomerOrderSummary = {
+  id: order.id,
+  status: order.status,
+  rentalStartDate: order.rentalStartDate,
+  rentalEndDate: order.rentalEndDate,
+  rentalDays: order.rentalDays,
+  totalDueAmount: order.totalDueAmount,
+  item: { pedalId: order.item.pedalId, brand: order.item.brand, model: order.item.model },
+}
+const adminSummary: AdminOrderSummary = {
+  ...summary,
+  customerDisplayName: order.customerDisplayName,
+  shippingName: order.shippingName,
+  shippingPhone: order.shippingPhone,
+  shippingAddress: order.shippingAddress,
+  allocatedUnit: null,
+}
 const confirmedOrder: OrderDetail = {
   ...order,
   status: 'confirmed',
@@ -107,8 +124,8 @@ function createAuthRepository(user: AuthUser | null): AuthRepository {
 function createOrdersRepository(overrides: Partial<OrdersRepository> = {}): OrdersRepository {
   return {
     createOrder: vi.fn().mockResolvedValue(order),
-    listCustomerOrders: vi.fn().mockResolvedValue([order]),
-    listAdminOrders: vi.fn().mockResolvedValue([order]),
+    listCustomerOrders: vi.fn().mockResolvedValue([summary]),
+    listAdminOrders: vi.fn().mockResolvedValue([adminSummary]),
     getOrderById: vi.fn().mockResolvedValue(order),
     transitionOrderStatus: vi.fn().mockResolvedValue(confirmedOrder),
     ...overrides,
@@ -238,6 +255,35 @@ describe('customer order routes', () => {
     consoleError.mockRestore()
   })
 
+  it.each(['limit=0', 'limit=101', 'limit=1.5', 'offset=5', 'limit=1&offset=-1', 'limit=2&limit=3'])(
+    'rejects invalid list bounds %s before querying',
+    async (query) => {
+      const repository = createOrdersRepository()
+      const app = createApp({
+        authRepository: createAuthRepository(customer),
+        ordersRepository: repository,
+      })
+      const res = await app.request('/orders?' + query, {
+        headers: { Cookie: 'tonebox_session=test-token' },
+      })
+      expect(res.status).toBe(400)
+      expect(repository.listCustomerOrders).not.toHaveBeenCalled()
+    }
+  )
+
+  it('reports the end of the requested page and preserves the customer scope', async () => {
+    const repository = createOrdersRepository()
+    const app = createApp({
+      authRepository: createAuthRepository(customer),
+      ordersRepository: repository,
+    })
+    const res = await app.request('/orders?limit=5&offset=1', {
+      headers: { Cookie: 'tonebox_session=test-token' },
+    })
+    expect(repository.listCustomerOrders).toHaveBeenCalledWith(customer.id, { limit: 5, offset: 1 })
+    expect(await res.json()).toMatchObject({ pagination: { limit: 5, offset: 1, nextOffset: null } })
+  })
+
   it('lists only the authenticated customer orders', async () => {
     const repository = createOrdersRepository()
     const app = createApp({
@@ -253,11 +299,11 @@ describe('customer order routes', () => {
     expect(res.status).toBe(200)
     const body = await res.json()
 
-    expect(body).toEqual({ data: [order] })
+    expect(body).toEqual({ data: [summary] })
     expect(JSON.stringify(body)).not.toMatch(
-      /allocatedUnit|assetTag|serialNumber|pedalUnitId/
+      /allocatedUnit|assetTag|serialNumber|pedalUnitId|shipping|events/
     )
-    expect(repository.listCustomerOrders).toHaveBeenCalledWith(customer.id)
+    expect(repository.listCustomerOrders).toHaveBeenCalledWith(customer.id, undefined)
   })
 
   it.each([
@@ -316,13 +362,34 @@ describe('admin order routes', () => {
     })
 
     expect(res.status).toBe(200)
-    await expect(res.json()).resolves.toEqual({ data: [order] })
-    expect(repository.listAdminOrders).toHaveBeenCalledWith('pending')
+    await expect(res.json()).resolves.toEqual({ data: [adminSummary] })
+    expect(repository.listAdminOrders).toHaveBeenCalledWith('pending', undefined)
+  })
+
+  it('keeps the invalid status error separate from invalid pagination', async () => {
+    const repository = createOrdersRepository()
+    const app = createApp({ authRepository: createAuthRepository(admin), ordersRepository: repository })
+    const request = { headers: { Cookie: 'tonebox_session=test-token' } }
+    const status = await app.request('/admin/orders?status=bogus', request)
+    const limit = await app.request('/admin/orders?status=confirmed&limit=0', request)
+    expect(status.status).toBe(400)
+    expect(await status.json()).toEqual({
+      error: { code: 'INVALID_PARAM', message: 'Invalid order status', details: { field: 'status' } },
+    })
+    expect(limit.status).toBe(400)
+    expect(await limit.json()).toMatchObject({
+      error: { code: 'INVALID_QUERY', details: { field: 'limit' } },
+    })
+    expect(repository.listAdminOrders).not.toHaveBeenCalled()
   })
 
   it('returns physical unit details to an authenticated admin', async () => {
     const repository = createOrdersRepository({
-      listAdminOrders: vi.fn().mockResolvedValue([confirmedOrder]),
+      listAdminOrders: vi
+        .fn()
+        .mockResolvedValue([
+          { ...adminSummary, status: 'confirmed', allocatedUnit: confirmedOrder.allocatedUnit },
+        ]),
       getOrderById: vi.fn().mockResolvedValue(confirmedOrder),
     })
     const app = createApp({

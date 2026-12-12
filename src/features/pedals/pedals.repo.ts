@@ -1,11 +1,14 @@
 import type { Pool } from 'pg'
 
 import { pool } from '../../db/pool.js'
+import { availableUnits } from '../inventory/availability.js'
+import { searchAliases } from './catalog-search.js'
 import type { Pedal, PedalAssetSource, PedalFilters, PedalType, ToneTag } from './pedals.types.js'
 
 export type PedalsRepository = {
   listPedals(filters: PedalFilters): Promise<Pedal[]>
   getPedalById(id: string): Promise<Pedal | null>
+  getAvailableCount(id: string, start: string, end: string): Promise<number | null>
   listToneTags(): Promise<ToneTag[]>
   listPedalTypes(): Promise<PedalType[]>
 }
@@ -26,7 +29,6 @@ type PedalRow = {
   image_license: string | null
   image_license_url: string | null
   image_source_url: string | null
-  audio_preset: Record<string, unknown>
   visual_config: Record<string, unknown>
   is_active: boolean
   type_id: string
@@ -62,7 +64,6 @@ function mapPedal(row: PedalRow): Pedal {
     imageLicense: row.image_license,
     imageLicenseUrl: row.image_license_url,
     imageSourceUrl: row.image_source_url,
-    audioPreset: row.audio_preset,
     visualConfig: row.visual_config,
     isActive: row.is_active,
     type: {
@@ -70,14 +71,11 @@ function mapPedal(row: PedalRow): Pedal {
       slug: row.type_slug,
       name: row.type_name,
     },
-    toneTags: row.tone_tags.map((tag) => ({
-      ...tag,
-      id: String(tag.id),
-    })),
+    toneTags: row.tone_tags,
   }
 }
 
-function createPedalSelect(whereClauses: string[]) {
+function createPedalSelect(whereClauses: string[], having: string[] = []) {
   return `
     select
       p.id,
@@ -87,12 +85,7 @@ function createPedalSelect(whereClauses: string[]) {
       p.description,
       p.daily_rate,
       p.deposit_amount,
-      (
-        select count(*)::text
-        from pedal_units pu
-        where pu.pedal_id = p.id
-          and pu.status = 'available'
-      ) as stock_count,
+      stock.unit_count as stock_count,
       p.image_url,
       p.image_alt,
       p.asset_source,
@@ -100,7 +93,6 @@ function createPedalSelect(whereClauses: string[]) {
       p.image_license,
       p.image_license_url,
       p.image_source_url,
-      p.audio_preset,
       p.visual_config,
       p.is_active,
       pt.id as type_id,
@@ -120,10 +112,16 @@ function createPedalSelect(whereClauses: string[]) {
       ) as tone_tags
     from pedals p
     join pedal_types pt on pt.id = p.type_id
+    cross join lateral (
+      select count(*) as unit_count
+      from pedal_units pu
+      where pu.pedal_id = p.id and pu.status = 'available'
+    ) stock
     left join pedal_tone_tags ptt on ptt.pedal_id = p.id
     left join tone_tags tt on tt.id = ptt.tone_tag_id
     where ${whereClauses.join(' and ')}
-    group by p.id, pt.id
+    group by p.id, pt.id, stock.unit_count
+    ${having.length ? 'having ' + having.join(' and ') : ''}
   `
 }
 
@@ -131,48 +129,31 @@ export function createPostgresPedalsRepository(db: Pool = pool): PedalsRepositor
   return {
     async listPedals(filters) {
       const values: unknown[] = []
-      const whereClauses = ['p.is_active = true']
+      const param = (value: unknown) => '$' + values.push(value)
+      const where = ['p.is_active']
+      const having: string[] = []
 
-      if (filters.type) {
-        values.push(filters.type)
-        whereClauses.push(`pt.slug = $${values.length}`)
-      }
-
-      if (filters.toneTag) {
-        values.push(filters.toneTag)
-        whereClauses.push(`
-          exists (
-            select 1
-            from pedal_tone_tags ptt_filter
-            join tone_tags tt_filter on tt_filter.id = ptt_filter.tone_tag_id
-            where ptt_filter.pedal_id = p.id
-              and tt_filter.slug = $${values.length}
-          )
-        `)
-      }
-
+      if (filters.type) where.push(`pt.slug = ${param(filters.type)}`)
+      if (filters.availableOnly) where.push('stock.unit_count > 0')
+      // Filter aggregated tags without dropping the other tags on a matching pedal.
+      if (filters.toneTag) having.push(`bool_or(tt.slug = ${param(filters.toneTag)})`)
       if (filters.q) {
-        values.push(`%${filters.q}%`)
-        whereClauses.push(`lower(p.brand || ' ' || p.model || ' ' || p.description) like lower($${values.length})`)
-      }
-
-      if (filters.availableOnly) {
-        whereClauses.push(`
-          exists (
-            select 1
-            from pedal_units pu_available
-            where pu_available.pedal_id = p.id
-              and pu_available.status = 'available'
-          )
-        `)
+        const q = param(filters.q)
+        const [types, tags, models] = searchAliases(filters.q)
+        having.push(`(
+          strpos(lower(concat_ws(' ', p.brand, p.model, p.description, pt.name, pt.slug)), lower(${q})) > 0
+          or pt.slug = any(${param(types)}::text[])
+          or p.slug = any(${param(models)}::text[])
+          or bool_or(tt.slug = any(${param(tags)}::text[])
+            or strpos(lower(concat_ws(' ', tt.name, tt.slug)), lower(${q})) > 0)
+        )`)
       }
 
       const result = await db.query<PedalRow>(
-        `${createPedalSelect(whereClauses)}
-         order by pt.sort_order, p.brand, p.model`,
+        `${createPedalSelect(where, having)}
+         order by pt.sort_order, p.brand, p.model, p.id`,
         values
       )
-
       return result.rows.map(mapPedal)
     },
 
@@ -184,6 +165,15 @@ export function createPostgresPedalsRepository(db: Pool = pool): PedalsRepositor
       )
 
       return result.rows[0] ? mapPedal(result.rows[0]) : null
+    },
+
+    async getAvailableCount(id, start, end) {
+      const result = await db.query<{ count: string }>(
+        `select (select count(*) ${availableUnits}) as count
+         from pedals where id = $1 and is_active`,
+        [id, start, end]
+      )
+      return result.rows[0] ? toSafeNumber(result.rows[0].count, 'available_count') : null
     },
 
     async listToneTags() {

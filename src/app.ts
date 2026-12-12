@@ -23,16 +23,10 @@ export type AppDependencies = {
 }
 
 function getCorsOrigin(configuredOrigin = process.env.CORS_ORIGIN) {
-  if (configuredOrigin === undefined) {
-    return ''
-  }
-
-  const origins = configuredOrigin
+  return (configuredOrigin ?? '')
     .split(',')
     .map((origin) => origin.trim())
-    .filter(Boolean)
-
-  return origins.length > 1 ? origins : (origins[0] ?? '')
+    .filter((origin) => origin && origin !== '*')
 }
 
 export function createApp(dependencies: AppDependencies = {}) {
@@ -46,6 +40,9 @@ export function createApp(dependencies: AppDependencies = {}) {
   const now = dependencies.now ?? (() => new Date())
 
   app.use('*', async (c, next) => {
+    if (/^\/(auth|orders|admin)(\/|$)/.test(c.req.path)) {
+      c.header('Cache-Control', 'no-store')
+    }
     await next()
 
     if (
@@ -100,7 +97,14 @@ export function createApp(dependencies: AppDependencies = {}) {
         now,
       })
     )
-    .route('/', createPedalsRoutes({ repository: pedalsRepository }))
+    .route(
+      '/',
+      createPedalsRoutes({
+        repository: pedalsRepository,
+        now,
+        development: dependencies.nodeEnv === 'development',
+      })
+    )
 
   routes.notFound(handleNotFound)
   routes.onError(handleError)
@@ -108,5 +112,5 @@ export function createApp(dependencies: AppDependencies = {}) {
   return routes
 }
 
-export const app = createApp()
+export const app = createApp({ nodeEnv: process.env.NODE_ENV })
 export type AppType = typeof app

@@ -2,8 +2,9 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { createApp } from '../../app.js'
 import type { PedalsRepository } from './pedals.repo.js'
+import type { Pedal } from './pedals.types.js'
 
-const pedal = {
+const pedal: Pedal = {
   id: '1',
   slug: 'earthquaker-dispatch-master',
   brand: 'EarthQuaker Devices',
@@ -14,8 +15,11 @@ const pedal = {
   stockCount: 2,
   imageUrl: null,
   imageAlt: 'EarthQuaker Devices Dispatch Master pedal',
-  assetSource: 'generated',
-  audioPreset: { family: 'delay', mix: 0.55 },
+  assetSource: 'pending',
+  imageCredit: null,
+  imageLicense: null,
+  imageLicenseUrl: null,
+  imageSourceUrl: null,
   visualConfig: { color: '#7c9cff' },
   isActive: true,
   type: {
@@ -35,6 +39,7 @@ const pedal = {
 
 function createRepository(overrides: Partial<PedalsRepository> = {}): PedalsRepository {
   return {
+    getAvailableCount: vi.fn().mockResolvedValue(1),
     listPedals: vi.fn().mockResolvedValue([pedal]),
     getPedalById: vi.fn().mockResolvedValue(pedal),
     listToneTags: vi.fn().mockResolvedValue(pedal.toneTags),
@@ -58,6 +63,37 @@ describe('pedals routes', () => {
       availableOnly: true,
     })
     await expect(res.json()).resolves.toEqual({ data: [pedal] })
+  })
+
+  it('only includes local mock media in development, on both list and detail', async () => {
+    const mock: Pedal = {
+      ...pedal,
+      assetSource: 'reference_photo',
+      imageUrl: '/images/mock.png',
+      imageLicense: 'Editorial Use — mock only',
+      imageCredit: 'Contributor',
+      imageLicenseUrl: 'https://example.com/license',
+      imageSourceUrl: 'https://example.com/mock',
+    }
+    const pedalsRepository = createRepository({
+      listPedals: vi.fn().mockResolvedValue([mock]),
+      getPedalById: vi.fn().mockResolvedValue(mock),
+    })
+    const production = createApp({ pedalsRepository, nodeEnv: 'production' })
+    const development = createApp({ pedalsRepository, nodeEnv: 'development' })
+    const safe = {
+      ...mock,
+      assetSource: 'pending',
+      imageUrl: null,
+      imageAlt: null,
+      imageLicense: null,
+      imageCredit: null,
+      imageLicenseUrl: null,
+      imageSourceUrl: null,
+    }
+    expect(await (await production.request('/pedals')).json()).toEqual({ data: [safe] })
+    expect(await (await production.request('/pedals/1')).json()).toEqual({ data: safe })
+    expect(await (await development.request('/pedals/1')).json()).toEqual({ data: mock })
   })
 
   it('passes false availableOnly values to the catalog repository', async () => {
@@ -190,5 +226,32 @@ describe('pedals routes', () => {
     expect(pedalTypesRes.status).toBe(200)
     await expect(toneTagsRes.json()).resolves.toEqual({ data: pedal.toneTags })
     await expect(pedalTypesRes.json()).resolves.toEqual({ data: [pedal.type] })
+  })
+
+  it.each([
+    '',
+    '?rentalStartDate=2099-01-01',
+    '?rentalStartDate=2099-01-03&rentalEndDate=2099-01-01',
+    '?rentalStartDate=2099-02-29&rentalEndDate=2099-03-01',
+    '?rentalStartDate=2000-01-01&rentalEndDate=2000-01-02',
+  ])('rejects an invalid availability period %s', async (query) => {
+    const repository = createRepository()
+    const res = await createApp({ pedalsRepository: repository }).request(
+      '/pedals/1/availability' + query
+    )
+    expect(res.status).toBe(400)
+    expect(repository.getAvailableCount).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes a date range with no free units from a missing model', async () => {
+    const getAvailableCount = vi.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(null)
+    const app = createApp({ pedalsRepository: createRepository({ getAvailableCount }) })
+    const path = '/pedals/1/availability?rentalStartDate=2099-02-28&rentalEndDate=2099-02-28'
+    const res = await app.request(path)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    expect(await res.json()).toEqual({ data: { availableCount: 0 } })
+    expect(getAvailableCount).toHaveBeenCalledWith('1', '2099-02-28', '2099-02-28')
+    expect((await app.request(path)).status).toBe(404)
   })
 })

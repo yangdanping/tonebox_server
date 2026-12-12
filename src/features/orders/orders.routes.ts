@@ -2,6 +2,7 @@ import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 
 import { ApiResponse } from '../../http/api-response.js'
+import { listResponse, pageQuery, readPage, validateQuery } from '../../http/query.js'
 import { requireRole, requireUser } from '../../middleware/auth.js'
 import type { AuthRepository } from '../auth/auth.repo.js'
 import type { AuthEnv } from '../auth/auth.types.js'
@@ -35,21 +36,6 @@ const validateOrderId = zValidator('param', orderIdParamSchema, (result, c) => {
     return c.json(ApiResponse.error('INVALID_PARAM', 'Invalid order id', { field: 'id' }), 400)
   }
 })
-
-const validateAdminOrdersQuery = zValidator(
-  'query',
-  adminOrdersQuerySchema,
-  (result, c) => {
-    if (!result.success) {
-      return c.json(
-        ApiResponse.error('INVALID_PARAM', 'Invalid order status', {
-          field: 'status',
-        }),
-        400
-      )
-    }
-  }
-)
 
 const validateTransitionOrder = zValidator(
   'json',
@@ -116,10 +102,11 @@ export function createOrdersRoutes({
         return c.json(response.body, response.status)
       }
     })
-    .get('/orders', authenticate, requireCustomer, async (c) => {
-      const orders = await ordersRepository.listCustomerOrders(c.get('authUser').id)
+    .get('/orders', authenticate, requireCustomer, validateQuery(pageQuery), async (c) => {
+      const page = readPage(c.req.valid('query'))
+      const orders = await ordersRepository.listCustomerOrders(c.get('authUser').id, page)
 
-      return c.json(ApiResponse.success(orders), 200)
+      return c.json(listResponse(orders, page), 200)
     })
     .get('/orders/:id', authenticate, validateOrderId, async (c) => {
       const user = c.get('authUser')
@@ -142,13 +129,13 @@ export function createOrdersRoutes({
       '/admin/orders',
       authenticate,
       requireAdmin,
-      validateAdminOrdersQuery,
+      validateQuery(adminOrdersQuerySchema, { status: 'Invalid order status' }),
       async (c) => {
-        const orders = await ordersRepository.listAdminOrders(
-          c.req.valid('query').status
-        )
+        const query = c.req.valid('query')
+        const page = readPage(query)
+        const orders = await ordersRepository.listAdminOrders(query.status, page)
 
-        return c.json(ApiResponse.success(orders), 200)
+        return c.json(listResponse(orders, page), 200)
       }
     )
     .patch(

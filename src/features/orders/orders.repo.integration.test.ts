@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { pool } from '../../db/pool.js'
+import { createPostgresPedalsRepository } from '../pedals/pedals.repo.js'
 import { OrderDomainError } from './orders.errors.js'
 import { createPostgresOrdersRepository } from './orders.repo.js'
 
@@ -41,8 +42,8 @@ describeIntegration('PostgreSQL customer orders repository', () => {
     }
 
     await pool.query('delete from orders where shipping_phone = $1', [testPhone])
-    await pool.query('delete from orders where shipping_phone like $1', [
-      `${availabilityPhonePrefix}%`,
+    await pool.query('delete from orders where starts_with(shipping_phone, $1)', [
+      availabilityPhonePrefix,
     ])
     await pool.query('delete from pedals where slug = any($1::text[])', [
       [unavailableSlug, availabilitySlug],
@@ -79,8 +80,8 @@ describeIntegration('PostgreSQL customer orders repository', () => {
 
   afterAll(async () => {
     await pool.query('delete from orders where shipping_phone = $1', [testPhone])
-    await pool.query('delete from orders where shipping_phone like $1', [
-      `${availabilityPhonePrefix}%`,
+    await pool.query('delete from orders where starts_with(shipping_phone, $1)', [
+      availabilityPhonePrefix,
     ])
     await pool.query('delete from pedals where slug = any($1::text[])', [
       [unavailableSlug, availabilitySlug],
@@ -132,18 +133,46 @@ describeIntegration('PostgreSQL customer orders repository', () => {
   })
 
   it('lists and scopes order detail to the owning customer', async () => {
-    const orders = await repository.listCustomerOrders(customerId)
-    const created = orders.find((order) => order.shippingPhone === testPhone)
-
-    expect(created).toBeDefined()
+    const created = await repository.createOrder(
+      customerId,
+      {
+        pedalId,
+        rentalStartDate: '2099-01-10',
+        rentalEndDate: '2099-01-12',
+        shippingName: 'Test',
+        shippingAddress: 'Test address',
+        shippingPhone: testPhone,
+      },
+      '2099-01-01'
+    )
+    const [summary] = await repository.listCustomerOrders(customerId, { limit: 1, offset: 0 })
+    expect(summary).toEqual({
+      id: created.id,
+      status: 'pending',
+      rentalDays: 3,
+      totalDueAmount: '735.00',
+      rentalStartDate: '2099-01-10',
+      rentalEndDate: '2099-01-12',
+      item: { pedalId, brand: 'EarthQuaker Devices', model: 'Dispatch Master' },
+    })
+    const [admin] = await repository.listAdminOrders('pending', { limit: 1, offset: 0 })
+    expect(admin).toMatchObject({ id: created.id, shippingPhone: testPhone, allocatedUnit: null })
+    expect(admin).not.toHaveProperty('events')
+    expect(await repository.listCustomerOrders(customerId, { limit: 1, offset: 1 })).not.toContainEqual(
+      summary
+    )
+    expect(await repository.listAdminOrders('pending', { limit: 1, offset: 1 })).not.toContainEqual(
+      admin
+    )
+    expect(await repository.listCustomerOrders('999999999')).toEqual([])
     await expect(
-      repository.getOrderById(created?.id ?? '', {
+      repository.getOrderById(created.id, {
         kind: 'customer',
         userId: customerId,
       })
-    ).resolves.toMatchObject({ id: created?.id })
+    ).resolves.toMatchObject({ id: created.id })
     await expect(
-      repository.getOrderById(created?.id ?? '', {
+      repository.getOrderById(created.id, {
         kind: 'customer',
         userId: '999999999',
       })
@@ -394,16 +423,17 @@ describeIntegration('PostgreSQL customer orders repository', () => {
     const first = await createEndpointOrder('one', '2099-08-10', '2099-08-12')
     const second = await createEndpointOrder('two', '2099-08-12', '2099-08-14')
 
+    const catalog = createPostgresPedalsRepository(pool)
+    const count = () => catalog.getAvailableCount(availabilityPedalId, '2099-08-12', '2099-08-14')
+    expect(await count()).toBe(1)
     await repository.transitionOrderStatus(first.id, 'confirmed', adminId)
+    expect(await catalog.getAvailableCount(availabilityPedalId, '2099-08-13', '2099-08-14')).toBe(1)
+    expect((await catalog.getPedalById(availabilityPedalId))?.stockCount).toBe(1)
 
     for (const target of ['packing', 'shipped', 'delivered'] as const) {
-      await expect(
-        repository.transitionOrderStatus(second.id, 'confirmed', adminId)
-      ).rejects.toEqual(
-        new OrderDomainError(
-          'INSUFFICIENT_AVAILABILITY',
-          'No inventory remains for this rental period'
-        )
+      expect(await count()).toBe(0)
+      await expect(repository.transitionOrderStatus(second.id, 'confirmed', adminId)).rejects.toEqual(
+        new OrderDomainError('INSUFFICIENT_AVAILABILITY', 'No inventory remains for this rental period')
       )
       await repository.transitionOrderStatus(first.id, target, adminId)
     }
@@ -416,7 +446,9 @@ describeIntegration('PostgreSQL customer orders repository', () => {
         'No inventory remains for this rental period'
       )
     )
+    expect(await count()).toBe(0)
     await repository.transitionOrderStatus(first.id, 'returned', adminId)
+    expect(await count()).toBe(1)
 
     await expect(
       repository.transitionOrderStatus(second.id, 'confirmed', adminId)
